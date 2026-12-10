@@ -1267,9 +1267,37 @@ app.get('/api/addresses', async (req, res) => {
   res.json({ success: true, addresses, cloudSynced: false });
 });
 
+function getNextAddressId(addresses) {
+  let maxId = 0;
+  if (Array.isArray(addresses)) {
+    addresses.forEach(a => {
+      if (a && a.id) {
+        const m = String(a.id).trim().match(/^ADDR-(\d+)$/i);
+        if (m) {
+          const num = parseInt(m[1], 10);
+          if (!isNaN(num) && num > maxId) {
+            maxId = num;
+          }
+        }
+      }
+    });
+  }
+  return `ADDR-${String(maxId + 1).padStart(4, '0')}`;
+}
+
 app.post('/api/addresses', async (req, res) => {
   const payload = req.body;
   let addresses = readJson(addressesFile, []);
+
+  // On Vercel serverless, pull latest addresses before generating a sequential ID so all devices stay in sequence
+  if (isVercel && googleSheetsSync.isConfigured() && (!payload.id || !String(payload.id).trim())) {
+    try {
+      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: true });
+      if (pulled.success && Array.isArray(pulled.addresses)) {
+        addresses = pulled.addresses;
+      }
+    } catch (e) {}
+  }
 
   const enteredBy = (payload.enteredBy || '').trim() || 'Admin / Staff';
 
@@ -1279,7 +1307,7 @@ app.post('/api/addresses', async (req, res) => {
     if (!to.name || !to.line1 || !to.city || !to.pincode || !to.phone) {
       return res.status(400).json({ success: false, error: 'Recipient Name, Address Line 1, City, Pincode, and Phone are required.' });
     }
-    const recordId = payload.id || ('ADDR-' + String(Date.now()).slice(-4) + '-' + String(Math.floor(100 + Math.random() * 900)));
+    const recordId = (payload.id && String(payload.id).trim()) ? String(payload.id).trim() : getNextAddressId(addresses);
     recordToSave = {
       id: recordId,
       dateTime: payload.dateTime || new Date().toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }),
@@ -1295,7 +1323,7 @@ app.post('/api/addresses', async (req, res) => {
     if (!name || !city || !pincode) {
       return res.status(400).json({ success: false, error: 'Name, City, and Pincode are required.' });
     }
-    const recordId = payload.id || ('ADDR-' + String(Date.now()).slice(-4) + '-' + String(Math.floor(100 + Math.random() * 900)));
+    const recordId = (payload.id && String(payload.id).trim()) ? String(payload.id).trim() : getNextAddressId(addresses);
     recordToSave = {
       id: recordId,
       dateTime: new Date().toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }),

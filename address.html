@@ -1127,6 +1127,24 @@
     document.getElementById('themeBtn').textContent = isDark ? '☀️' : '🌙';
   }
 
+  function getNextAddressId(records) {
+    let maxId = 0;
+    if (Array.isArray(records)) {
+      records.forEach(r => {
+        if (r && r.id) {
+          const m = String(r.id).trim().match(/^ADDR-(\d+)$/i);
+          if (m) {
+            const num = parseInt(m[1], 10);
+            if (!isNaN(num) && num > maxId) {
+              maxId = num;
+            }
+          }
+        }
+      });
+    }
+    return `ADDR-${String(maxId + 1).padStart(4, '0')}`;
+  }
+
   function deduplicateRecords(records) {
     if (!Array.isArray(records)) return [];
     const seen = new Set();
@@ -1307,7 +1325,8 @@
       }
 
       const isEdit = !!targetRecordId;
-      const recordId = targetRecordId ? targetRecordId : ('ADDR-' + String(Date.now()).slice(-4) + '-' + String(Math.floor(100 + Math.random() * 900)));
+      const fallbackNextId = getNextAddressId(historyRecords);
+      const recordId = targetRecordId ? targetRecordId : '';
       const enteredByVal = (document.getElementById('enteredByInput')?.value || '').trim() || sessionStorage.getItem('iitStaffName') || (localStorage.getItem('iitAdminToken') ? 'Admin' : 'Staff / Office');
       localStorage.setItem('iit_address_entered_by', enteredByVal);
 
@@ -1356,6 +1375,10 @@
         }
       } catch (err) {
         console.warn('Could not sync address to server, saving locally:', err);
+      }
+
+      if (!payload.id) {
+        payload.id = fallbackNextId;
       }
 
       if (isEdit) {
