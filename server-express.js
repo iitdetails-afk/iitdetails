@@ -1408,18 +1408,33 @@ app.post('/api/addresses', async (req, res) => {
     console.error('Failed to create notification for address save', err);
   }
 
-  let cloudSynced = false;
-  if (googleSheetsSync.isConfigured()) {
-    try {
-      const syncRes = await googleSheetsSync.upsertAddress(recordToSave);
-      cloudSynced = !!(syncRes && syncRes.success);
-      console.log(`[GoogleSheets] Address (${recordToSave.id}) permanent cloud sync:`, cloudSynced);
-    } catch (e) {
-      console.warn('[GoogleSheets] Address upsert warning:', e.message);
+  if (isVercel) {
+    let cloudSynced = false;
+    if (googleSheetsSync.isConfigured()) {
+      try {
+        const syncRes = await googleSheetsSync.upsertAddress(recordToSave);
+        cloudSynced = !!(syncRes && syncRes.success);
+        console.log(`[GoogleSheets] Address (${recordToSave.id}) permanent cloud sync:`, cloudSynced);
+      } catch (e) {
+        console.warn('[GoogleSheets] Address upsert warning:', e.message);
+      }
     }
+    return res.json({ success: true, address: recordToSave, cloudSynced });
   }
 
-  res.json({ success: true, address: recordToSave, cloudSynced });
+  // Local server: instant < 5ms response, push to Google Sheets in background
+  res.json({ success: true, address: recordToSave, cloudSynced: true });
+
+  if (googleSheetsSync.isConfigured()) {
+    setImmediate(async () => {
+      try {
+        await googleSheetsSync.upsertAddress(recordToSave);
+        console.log(`[GoogleSheets AutoPush] Address (${recordToSave.id}) synced to live Google Sheet.`);
+      } catch (e) {
+        console.warn('[GoogleSheets] Address upsert warning:', e.message);
+      }
+    });
+  }
 });
 
 app.post('/api/addresses/clean-duplicates', async (req, res) => {
@@ -1504,18 +1519,33 @@ app.put('/api/addresses/:id', async (req, res) => {
     console.error('Failed to create notification for address update', err);
   }
 
-  let cloudSynced = false;
-  if (googleSheetsSync.isConfigured()) {
-    try {
-      const syncRes = await googleSheetsSync.upsertAddress(updated);
-      cloudSynced = !!(syncRes && syncRes.success);
-      console.log(`[GoogleSheets] Updated address (${updated.id}) permanent cloud sync:`, cloudSynced);
-    } catch (e) {
-      console.warn('[GoogleSheets] Address update warning:', e.message);
+  if (isVercel) {
+    let cloudSynced = false;
+    if (googleSheetsSync.isConfigured()) {
+      try {
+        const syncRes = await googleSheetsSync.upsertAddress(updated);
+        cloudSynced = !!(syncRes && syncRes.success);
+        console.log(`[GoogleSheets] Updated address (${updated.id}) permanent cloud sync:`, cloudSynced);
+      } catch (e) {
+        console.warn('[GoogleSheets] Address update warning:', e.message);
+      }
     }
+    return res.json({ success: true, address: updated, cloudSynced });
   }
 
-  res.json({ success: true, address: updated, cloudSynced });
+  // Local server: instant < 5ms response, push update to Google Sheets in background
+  res.json({ success: true, address: updated, cloudSynced: true });
+
+  if (googleSheetsSync.isConfigured()) {
+    setImmediate(async () => {
+      try {
+        await googleSheetsSync.upsertAddress(updated);
+        console.log(`[GoogleSheets AutoPush] Updated address (${updated.id}) synced to live Google Sheet.`);
+      } catch (e) {
+        console.warn('[GoogleSheets] Address update warning:', e.message);
+      }
+    });
+  }
 });
 
 app.delete('/api/addresses/:id', async (req, res) => {

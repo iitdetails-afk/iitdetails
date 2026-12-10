@@ -1326,7 +1326,7 @@
 
       const isEdit = !!targetRecordId;
       const fallbackNextId = getNextAddressId(historyRecords);
-      const recordId = targetRecordId ? targetRecordId : '';
+      const recordId = targetRecordId ? targetRecordId : fallbackNextId;
       const enteredByVal = (document.getElementById('enteredByInput')?.value || '').trim() || sessionStorage.getItem('iitStaffName') || (localStorage.getItem('iitAdminToken') ? 'Admin' : 'Staff / Office');
       localStorage.setItem('iit_address_entered_by', enteredByVal);
 
@@ -1360,27 +1360,7 @@
         }
       };
 
-      // Save permanently to Server API and sync with Sheet 3 of Master Excel database
-      try {
-        const url = isEdit ? `/api/addresses/${encodeURIComponent(recordId)}` : '/api/addresses';
-        const method = isEdit ? 'PUT' : 'POST';
-        const res = await fetch(url, {
-          method: method,
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.address && data.address.id) payload.id = data.address.id;
-        }
-      } catch (err) {
-        console.warn('Could not sync address to server, saving locally:', err);
-      }
-
-      if (!payload.id) {
-        payload.id = fallbackNextId;
-      }
-
+      // 1. Instant Optimistic UI Update (< 10ms) so the user never waits
       if (isEdit) {
         const idx = historyRecords.findIndex(r => r.id === recordId);
         if (idx !== -1) {
@@ -1393,14 +1373,12 @@
         historyRecords.unshift(payload);
       }
 
-      // Deduplicate history array
       historyRecords = deduplicateRecords(historyRecords);
-
       saveHistoryToStorage();
       renderHistoryTable(payload.id);
       updateMetrics();
 
-      // Clear To Address form inputs so it's ready for next entry
+      // Clear To Address form inputs immediately so it's ready for the next entry
       ['toName', 'toLine1', 'toLine2', 'toLine3', 'toPincode', 'toPhone', 'toExtraPhone', 'toCity', 'toState'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.value = '';
@@ -1408,7 +1386,7 @@
       const countryEl = document.getElementById('toCountry');
       if (countryEl) countryEl.value = 'India';
 
-      // Show prominent confirmation banner right at the form
+      // Show prominent confirmation banner immediately
       if (banner) {
         banner.style.display = 'block';
         banner.style.background = '#f0fdf4';
@@ -1420,7 +1398,33 @@
         setTimeout(() => { banner.style.display = 'none'; }, 7000);
       }
 
-      showToast(`Address record (${payload.id}) saved permanently!`);
+      showToast(`⚡ Address (${payload.id}) saved!`);
+      updateCloudBadge('syncing', '⏳ Syncing Cloud...');
+
+      // 2. Non-blocking background sync to Server + Google Sheets
+      const url = isEdit ? `/api/addresses/${encodeURIComponent(recordId)}` : '/api/addresses';
+      const method = isEdit ? 'PUT' : 'POST';
+      fetch(url, {
+        method: method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      })
+      .then(res => res.ok ? res.json() : null)
+      .then(data => {
+        if (data && data.address && data.address.id && data.address.id !== payload.id) {
+          const oldId = payload.id;
+          payload.id = data.address.id;
+          const idx = historyRecords.findIndex(r => r.id === oldId);
+          if (idx !== -1) historyRecords[idx].id = data.address.id;
+          saveHistoryToStorage();
+          renderHistoryTable(data.address.id);
+        }
+        updateCloudBadge(data && data.cloudSynced ? 'synced' : 'local', data && data.cloudSynced ? '☁️ Cloud Synced (All Devices)' : '💾 Server Synced');
+      })
+      .catch(err => {
+        console.warn('Could not sync address to server, saved locally:', err);
+        updateCloudBadge('local', '💾 Local Cache');
+      });
 
       // Smooth scroll down to History section to show saved record
       const histSection = document.querySelector('.history-section');
