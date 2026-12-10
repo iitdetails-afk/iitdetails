@@ -926,7 +926,11 @@
   <section class="action-bar-card" style="flex-direction: column; align-items: stretch;">
     <div id="submitStatusBanner" style="display: none; padding: 12px 18px; border-radius: 8px; font-size: 14px; font-weight: 500; margin-bottom: 8px;"></div>
     <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; width: 100%;">
-      <div class="action-bar-note">All required fields (*) must be completed before submission.</div>
+      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+        <label for="enteredByInput" style="font-size: 13px; font-weight: 600; color: var(--text-primary); white-space: nowrap;">👤 Entered By:</label>
+        <input type="text" id="enteredByInput" class="custom-input" placeholder="Your Name / Staff Name" style="width: 210px; padding: 7px 12px; font-size: 13px;">
+        <span class="action-bar-note">Required fields (*) must be filled before submission.</span>
+      </div>
 
       <div class="action-bar-btns">
         <button class="btn-outline" onclick="openPrintPreview()">🖨️ Print Current</button>
@@ -943,17 +947,21 @@
       <div class="history-title-wrap">
         <div class="history-icon-box">🕒</div>
         <div>
-          <div class="history-title">History</div>
-          <div class="history-count-sub"><span id="savedRecordsCount">0</span> records saved</div>
+          <div class="history-title" style="display: flex; align-items: center; gap: 8px;">
+            History
+            <span id="cloudSyncBadge" style="font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #e0f2fe; color: #0369a1;">☁️ Syncing...</span>
+          </div>
+          <div class="history-count-sub"><span id="savedRecordsCount">0</span> records saved permanently (accessible on all devices)</div>
         </div>
       </div>
 
       <div class="history-controls">
         <div class="search-input-wrap">
           <span class="search-icon">🔍</span>
-          <input type="text" id="tableSearch" placeholder="Search name, phone, city..." oninput="renderHistoryTable()">
+          <input type="text" id="tableSearch" placeholder="Search name, phone, city, entered by..." oninput="renderHistoryTable()">
         </div>
 
+        <button class="btn-export" onclick="refreshCloudHistory()" title="Refresh permanent history from Google Sheets">🔄 Refresh</button>
         <button class="btn-export" onclick="cleanDuplicateAddresses()" title="Remove repeated duplicate entries">🧹 Clean Duplicates</button>
         <button class="btn-export" onclick="exportHistoryCSV()">📄 CSV</button>
         <button class="btn-export btn-export-excel" onclick="window.location.href='/api/excel/download'">📊 Master Excel (3 Sheets)</button>
@@ -966,6 +974,7 @@
           <tr>
             <th>ID</th>
             <th>Date & Time</th>
+            <th>Entered By</th>
             <th>To</th>
             <th>From</th>
             <th style="text-align: right;">Actions</th>
@@ -1067,10 +1076,29 @@
   let isSubmitting = false;
 
   document.addEventListener('DOMContentLoaded', () => {
+    // Auto-fill Entered By from logged-in Staff/Admin session or saved preference
+    const enteredByEl = document.getElementById('enteredByInput');
+    if (enteredByEl) {
+      const staffName = sessionStorage.getItem('iitStaffName');
+      const staffId = sessionStorage.getItem('iitStaffId');
+      const isAdmin = !!localStorage.getItem('iitAdminToken');
+      const savedBy = localStorage.getItem('iit_address_entered_by');
+      if (staffName) {
+        enteredByEl.value = staffId ? `${staffName} (${staffId})` : staffName;
+      } else if (savedBy) {
+        enteredByEl.value = savedBy;
+      } else if (isAdmin) {
+        enteredByEl.value = 'Admin';
+      }
+      enteredByEl.addEventListener('input', () => {
+        localStorage.setItem('iit_address_entered_by', enteredByEl.value.trim());
+      });
+    }
+
     // 0ms instant render from local storage cache
     renderCachedAddressesFirst();
-    // Background seamless refresh from server API
-    loadSavedHistory();
+    // Live cloud refresh from server & Google Sheets
+    loadSavedHistory(false);
 
     // Attach real-time input validation clearers and Enter key submission
     ['toName', 'toLine1', 'toCity', 'toState', 'toPincode', 'toPhone'].forEach(id => {
@@ -1280,10 +1308,13 @@
 
       const isEdit = !!targetRecordId;
       const recordId = targetRecordId ? targetRecordId : ('ADDR-' + String(Date.now()).slice(-4) + '-' + String(Math.floor(100 + Math.random() * 900)));
+      const enteredByVal = (document.getElementById('enteredByInput')?.value || '').trim() || sessionStorage.getItem('iitStaffName') || (localStorage.getItem('iitAdminToken') ? 'Admin' : 'Staff / Office');
+      localStorage.setItem('iit_address_entered_by', enteredByVal);
 
       const payload = {
         id: recordId,
         dateTime: new Date().toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }),
+        enteredBy: enteredByVal,
         to: {
           name: toName,
           line1: toLine1,
@@ -1399,23 +1430,54 @@
     }
   }
 
-  async function loadSavedHistory() {
-    // 1. Try loading from permanent Server API (syncs with Master Excel DB)
+  function updateCloudBadge(state, text) {
+    const badge = document.getElementById('cloudSyncBadge');
+    if (!badge) return;
+    if (state === 'synced') {
+      badge.style.background = '#dcfce7';
+      badge.style.color = '#15803d';
+      badge.textContent = text || '☁️ Cloud Synced (All Devices)';
+    } else if (state === 'syncing') {
+      badge.style.background = '#e0f2fe';
+      badge.style.color = '#0369a1';
+      badge.textContent = text || '⏳ Syncing Cloud...';
+    } else {
+      badge.style.background = '#fef3c7';
+      badge.style.color = '#b45309';
+      badge.textContent = text || '💾 Local Cache';
+    }
+  }
+
+  async function refreshCloudHistory() {
+    updateCloudBadge('syncing', '⏳ Refreshing...');
+    await loadSavedHistory(true);
+    showToast('🔄 Refreshed permanent history from cloud!');
+  }
+
+  async function loadSavedHistory(forceRefresh = false) {
+    // 1. Always load live permanent history from Server API + Google Sheets (cross-device)
     try {
-      const res = await fetch('/api/addresses');
+      updateCloudBadge('syncing', '⏳ Syncing Cloud...');
+      const url = '/api/addresses?blocking=true' + (forceRefresh ? '&refresh=true' : '');
+      const res = await fetch(url);
       if (res.ok) {
         const data = await res.json();
-        if (data.addresses && Array.isArray(data.addresses) && data.addresses.length > 0) {
-          historyRecords = deduplicateRecords(data.addresses);
-          saveHistoryToStorage();
-          renderHistoryTable();
-          updateMetrics();
-          return;
+        if (data.addresses && Array.isArray(data.addresses)) {
+          if (data.addresses.length > 0) {
+            historyRecords = deduplicateRecords(data.addresses);
+            saveHistoryToStorage();
+            renderHistoryTable();
+            updateMetrics();
+            updateCloudBadge(data.cloudSynced ? 'synced' : 'local', data.cloudSynced ? '☁️ Cloud Synced (All Devices)' : '💾 Server Synced');
+            return;
+          }
         }
       }
     } catch (err) {
       console.warn('Could not fetch addresses from server, falling back to local storage:', err);
     }
+
+    updateCloudBadge('local', '💾 Offline Cache');
 
     // 2. Fallback to localStorage
     const local = localStorage.getItem('iit_address_history');
@@ -1500,16 +1562,18 @@
       const toCity = (to.city || '').toLowerCase();
       const toPhone = (to.phone || '');
       const fromName = (from.name || '').toLowerCase();
+      const enteredBy = (r.enteredBy || '').toLowerCase();
       return !query || 
         id.includes(query) ||
         toName.includes(query) ||
         toCity.includes(query) ||
         toPhone.includes(query) ||
-        fromName.includes(query);
+        fromName.includes(query) ||
+        enteredBy.includes(query);
     });
 
     if (filtered.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding: 24px; color: var(--text-muted);">No saved address records found</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding: 24px; color: var(--text-muted);">No saved address records found</td></tr>`;
       return;
     }
 
@@ -1523,11 +1587,15 @@
       
       const fromLocation = [from.city, from.state].map(s => (s || '').trim()).filter(Boolean).join(', ');
       const fromPin = from.pincode ? ` - ${escapeHtml(from.pincode)}` : '';
+      const enteredByLabel = escapeHtml(r.enteredBy || 'Admin / Staff');
 
       return `
         <tr class="${isNew ? 'newly-added-row' : ''}">
           <td><strong>${escapeHtml(r.id || '')}</strong></td>
           <td style="color: var(--text-secondary); font-size: 13px;">${escapeHtml(r.dateTime || '')}</td>
+          <td>
+            <span style="display:inline-flex; align-items:center; gap:4px; padding:3px 9px; border-radius:999px; background:#eff6ff; color:#1d4ed8; font-size:12px; font-weight:600;">👤 ${enteredByLabel}</span>
+          </td>
           <td>
             <strong>${escapeHtml(to.name || 'N/A')}</strong><br>
             <span style="color: var(--text-secondary); font-size:12px;">${escapeHtml(toLocation)}${toPin}</span>
@@ -1556,6 +1624,12 @@
     editingRecordId = record.id;
     const to = record.to || {};
     const from = record.from || {};
+
+    // Populate Entered By if present
+    const enteredByEl = document.getElementById('enteredByInput');
+    if (enteredByEl && record.enteredBy) {
+      enteredByEl.value = record.enteredBy;
+    }
 
     // Populate TO form fields
     document.getElementById('toName').value = to.name || '';
@@ -1868,13 +1942,14 @@
       showToast('No records to export.');
       return;
     }
-    const headers = ['ID', 'DateTime', 'To_Name', 'To_Line1', 'To_Line2', 'To_City', 'To_State', 'To_Pincode', 'To_Phone', 'To_ExtraPhone', 'From_Name', 'From_City', 'From_Phone'];
+    const headers = ['ID', 'DateTime', 'Entered_By', 'To_Name', 'To_Line1', 'To_Line2', 'To_City', 'To_State', 'To_Pincode', 'To_Phone', 'To_ExtraPhone', 'From_Name', 'From_City', 'From_Phone'];
     const rows = historyRecords.map(r => {
       const to = r.to || {};
       const from = r.from || {};
       return [
         r.id || '',
         r.dateTime || '',
+        r.enteredBy || 'Admin / Staff',
         to.name || '',
         to.line1 || '',
         to.line2 || '',

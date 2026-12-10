@@ -73,6 +73,7 @@ function formatAddressesForSheet(addresses = []) {
       'S.No': idx + 1,
       'Address ID': addr.id || `ADDR-${idx + 1}`,
       'Date & Time': addr.dateTime || addr.createdAt || '',
+      'Entered By': addr.enteredBy || 'Admin / Staff',
       // TO Section
       'To: Recipient Name': to.name || addr.name || '',
       'To: Address Line 1': to.line1 || addr.addressLine1 || '',

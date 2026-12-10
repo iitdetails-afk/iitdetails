@@ -162,20 +162,27 @@ class GoogleSheetsSync {
   async sendRequest(url, payload) {
     const postData = JSON.stringify(payload);
 
-    // Prefer native global fetch (Node 18+)
+    // Prefer native global fetch (Node 18+) with 15s timeout
     if (typeof fetch === 'function') {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: postData,
-        redirect: 'follow'
-      });
-
-      const text = await response.text();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
       try {
-        return JSON.parse(text);
-      } catch (e) {
-        throw new Error(`Invalid response from Google Sheets: ${text.slice(0, 300)}`);
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: postData,
+          redirect: 'follow',
+          signal: controller.signal
+        });
+
+        const text = await response.text();
+        try {
+          return JSON.parse(text);
+        } catch (e) {
+          throw new Error(`Invalid response from Google Sheets: ${text.slice(0, 300)}`);
+        }
+      } finally {
+        clearTimeout(timer);
       }
     }
 
@@ -411,7 +418,11 @@ class GoogleSheetsSync {
 
     try {
       const formattedList = excelDb.formatAddressesForSheet([address]);
-      const formattedAddress = formattedList[0];
+      const formattedAddress = { ...formattedList[0] };
+      // Embed Entered By cleanly into Date & Time if not already present so live Google Sheet always stores who entered it
+      if (address.enteredBy && formattedAddress['Date & Time'] && !String(formattedAddress['Date & Time']).includes('By:')) {
+        formattedAddress['Date & Time'] = `${formattedAddress['Date & Time']} | By: ${address.enteredBy}`;
+      }
       const payload = {
         action: 'upsert_address',
         address: formattedAddress,
@@ -421,7 +432,7 @@ class GoogleSheetsSync {
       const result = await this.sendRequest(config.webAppUrl, payload);
       if (result.success) {
         if (result.counts && !result.action) {
-          return this.pushToGoogleSheets([], [], [address]);
+          return this.pushAddressesOnly([address]);
         }
         this.lastPullTime = 0;
         return { success: true, result };
@@ -429,6 +440,37 @@ class GoogleSheetsSync {
       return { success: false, error: result.error };
     } catch (err) {
       console.warn('[GoogleSheets] Upsert address failed:', err.message);
+      return { success: false, error: err.message };
+    }
+  }
+
+  /**
+   * Push only the Address Details sheet (safe for deletes/updates without touching Students or Staff)
+   */
+  async pushAddressesOnly(addresses = []) {
+    const config = this.getConfig();
+    if (!config.webAppUrl || !config.webAppUrl.trim()) return { success: false };
+
+    try {
+      const formattedAddresses = excelDb.formatAddressesForSheet(addresses).map((row, idx) => {
+        const src = addresses[idx] || {};
+        if (src.enteredBy && row['Date & Time'] && !String(row['Date & Time']).includes('By:')) {
+          row['Date & Time'] = `${row['Date & Time']} | By: ${src.enteredBy}`;
+        }
+        return row;
+      });
+      const payload = {
+        action: 'sync',
+        addresses: formattedAddresses,
+        force: true,
+        spreadsheetUrl: config.spreadsheetUrl || '',
+        clientTimestamp: new Date().toISOString()
+      };
+      const result = await this.sendRequest(config.webAppUrl, payload);
+      this.lastPullTime = 0;
+      return result;
+    } catch (err) {
+      console.warn('[GoogleSheets] Push addresses only failed:', err.message);
       return { success: false, error: err.message };
     }
   }
@@ -485,16 +527,23 @@ class GoogleSheetsSync {
 
       let data;
       if (typeof fetch === 'function') {
-        const response = await fetch(pullUrl, {
-          method: 'GET',
-          headers: { 'Accept': 'application/json' },
-          redirect: 'follow'
-        });
-        const text = await response.text();
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 15000);
         try {
-          data = JSON.parse(text);
-        } catch (e) {
-          throw new Error(`Invalid response from Google Sheets: ${text.slice(0, 300)}`);
+          const response = await fetch(pullUrl, {
+            method: 'GET',
+            headers: { 'Accept': 'application/json' },
+            redirect: 'follow',
+            signal: controller.signal
+          });
+          const text = await response.text();
+          try {
+            data = JSON.parse(text);
+          } catch (e) {
+            throw new Error(`Invalid response from Google Sheets: ${text.slice(0, 300)}`);
+          }
+        } finally {
+          clearTimeout(timer);
         }
       } else {
         data = await requestWithRedirect(pullUrl, { method: 'GET', timeout: 35000 });
@@ -549,34 +598,44 @@ class GoogleSheetsSync {
 
       // 3. Address conversion
       const rawAddresses = data.addresses || [];
-      const addressList = rawAddresses.map(row => ({
-        id: row['Address ID'] || row['id'] || '',
-        dateTime: row['Date & Time'] || row['dateTime'] || new Date().toISOString(),
-        to: {
-          name: row['To: Recipient Name'] || '',
-          line1: row['To: Address Line 1'] || '',
-          line2: row['To: Address Line 2'] || '',
-          line3: row['To: Address Line 3'] || '',
-          city: row['To: City / District'] || '',
-          state: row['To: State'] || '',
-          pincode: String(row['To: Pincode'] || ''),
-          phone: String(row['To: Primary Phone'] || ''),
-          extraPhone: String(row['To: Extra Phone'] || ''),
-          country: row['To: Country'] || 'India'
-        },
-        from: {
-          name: row['From: Sender / Org Name'] || 'Indian Info Tech',
-          line1: row['From: Address Line 1'] || '101-C, KM Complex,',
-          line2: row['From: Address Line 2'] || 'Amma Unavagam Back Side,',
-          line3: row['From: Address Line 3'] || '',
-          city: row['From: City'] || 'Namakkal',
-          state: row['From: State'] || 'Tamilnadu',
-          pincode: String(row['From: Pincode'] || '637001'),
-          phone: String(row['From: Phone'] || '9003446612'),
-          extraPhone: String(row['From: Extra Phone'] || ''),
-          country: row['From: Country'] || 'India'
+      const addressList = rawAddresses.map(row => {
+        let rawDateTime = row['Date & Time'] || row['dateTime'] || new Date().toISOString();
+        let enteredBy = row['Entered By'] || row['enteredBy'] || '';
+        if (typeof rawDateTime === 'string' && rawDateTime.includes('| By:')) {
+          const parts = rawDateTime.split('| By:');
+          rawDateTime = parts[0].trim();
+          if (!enteredBy) enteredBy = parts.slice(1).join('| By:').trim();
         }
-      })).filter(a => a.id || (a.to && a.to.name));
+        return {
+          id: row['Address ID'] || row['id'] || '',
+          dateTime: rawDateTime,
+          enteredBy: enteredBy || 'Admin / Staff',
+          to: {
+            name: row['To: Recipient Name'] || '',
+            line1: row['To: Address Line 1'] || '',
+            line2: row['To: Address Line 2'] || '',
+            line3: row['To: Address Line 3'] || '',
+            city: row['To: City / District'] || '',
+            state: row['To: State'] || '',
+            pincode: String(row['To: Pincode'] || ''),
+            phone: String(row['To: Primary Phone'] || ''),
+            extraPhone: String(row['To: Extra Phone'] || ''),
+            country: row['To: Country'] || 'India'
+          },
+          from: {
+            name: row['From: Sender / Org Name'] || 'Indian Info Tech',
+            line1: row['From: Address Line 1'] || '101-C, KM Complex,',
+            line2: row['From: Address Line 2'] || 'Amma Unavagam Back Side,',
+            line3: row['From: Address Line 3'] || '',
+            city: row['From: City'] || 'Namakkal',
+            state: row['From: State'] || 'Tamilnadu',
+            pincode: String(row['From: Pincode'] || '637001'),
+            phone: String(row['From: Phone'] || '9003446612'),
+            extraPhone: String(row['From: Extra Phone'] || ''),
+            country: row['From: Country'] || 'India'
+          }
+        };
+      }).filter(a => a.id || (a.to && a.to.name)).reverse();
 
       // Update cached info
       this.cachedData = {

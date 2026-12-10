@@ -298,18 +298,20 @@ function readJson(filePath, fallback) {
   }
 }
 
-function writeJson(filePath, data) {
+function writeJson(filePath, data, options = {}) {
   fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
   if (filePath === submissionsFile || filePath === staffFile || filePath === addressesFile) {
     scheduleDatabaseToExcel(400);
-    try {
-      googleSheetsSync.triggerAutoSync(
-        () => readJson(submissionsFile, []),
-        () => readJson(staffFile, []),
-        () => readJson(addressesFile, [])
-      );
-    } catch (e) {
-      console.warn('[GoogleSheets] AutoSync error:', e);
+    if (!options.skipCloudSync) {
+      try {
+        googleSheetsSync.triggerAutoSync(
+          () => readJson(submissionsFile, []),
+          () => readJson(staffFile, []),
+          () => readJson(addressesFile, [])
+        );
+      } catch (e) {
+        console.warn('[GoogleSheets] AutoSync error:', e);
+      }
     }
   }
 }
@@ -1236,37 +1238,40 @@ app.get('/ss.html', (req, res) => {
 // ── Address Management API Endpoints ─────────────────────────────────
 app.get('/api/addresses', async (req, res) => {
   const forceRefresh = req.query.refresh === 'true';
-  const isBlocking = req.query.blocking === 'true';
+  const isBlocking = req.query.blocking === 'true' || isVercel || forceRefresh;
 
   let addresses = readJson(addressesFile, []);
 
-  // Admin or forced blocking sync if explicitly requested
-  if (isBlocking && googleSheetsSync.isConfigured()) {
+  // Always pull live from Google Sheets on Vercel, explicit refresh/blocking, empty cache, or stale cache
+  if ((isBlocking || addresses.length === 0 || googleSheetsSync.shouldRefresh()) && googleSheetsSync.isConfigured()) {
     try {
-      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: forceRefresh });
-      if (pulled.success && Array.isArray(pulled.addresses) && pulled.addresses.length > 0) {
-        addresses = mergeById(addresses, pulled.addresses, 'id');
-        fs.writeFileSync(addressesFile, JSON.stringify(addresses, null, 2), 'utf8');
+      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: forceRefresh || isVercel });
+      if (pulled.success && Array.isArray(pulled.addresses)) {
+        if (isVercel) {
+          // On Vercel serverless, Google Sheets is the permanent cross-device source of truth
+          addresses = pulled.addresses;
+        } else if (pulled.addresses.length > 0) {
+          addresses = mergeById(pulled.addresses, addresses, 'id');
+        }
+        try {
+          fs.writeFileSync(addressesFile, JSON.stringify(addresses, null, 2), 'utf8');
+        } catch (e) {}
         scheduleDatabaseToExcel();
+        return res.json({ success: true, addresses, cloudSynced: true });
       }
     } catch (e) {
       console.warn('[GoogleSheets] Fetch addresses from live sheet failed:', e.message);
     }
-    return res.json({ success: true, addresses });
   }
 
-  // Instant response with local cached addresses (< 2ms)
-  res.json({ success: true, addresses });
-
-  // Background non-blocking pull if local cache is empty or stale
-  if (!isBlocking && googleSheetsSync.isConfigured() && (addresses.length === 0 || forceRefresh || googleSheetsSync.shouldRefresh())) {
-    triggerBackgroundPull();
-  }
+  res.json({ success: true, addresses, cloudSynced: false });
 });
 
 app.post('/api/addresses', async (req, res) => {
   const payload = req.body;
-  const addresses = readJson(addressesFile, []);
+  let addresses = readJson(addressesFile, []);
+
+  const enteredBy = (payload.enteredBy || '').trim() || 'Admin / Staff';
 
   let recordToSave;
   if (payload.to && payload.from) {
@@ -1278,6 +1283,7 @@ app.post('/api/addresses', async (req, res) => {
     recordToSave = {
       id: recordId,
       dateTime: payload.dateTime || new Date().toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }),
+      enteredBy,
       to: payload.to,
       from: payload.from,
       createdAt: payload.createdAt || new Date().toISOString(),
@@ -1293,6 +1299,7 @@ app.post('/api/addresses', async (req, res) => {
     recordToSave = {
       id: recordId,
       dateTime: new Date().toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }),
+      enteredBy,
       to: {
         name: name.trim(),
         line1: (addressLine1 || '').trim(),
@@ -1352,7 +1359,7 @@ app.post('/api/addresses', async (req, res) => {
     addresses.unshift(recordToSave);
   }
 
-  writeJson(addressesFile, addresses);
+  writeJson(addressesFile, addresses, { skipCloudSync: true });
   scheduleDatabaseToExcel(100);
 
   // Notify admin & create permanent history log
@@ -1363,7 +1370,7 @@ app.post('/api/addresses', async (req, res) => {
     notifications.push({
       id: 'NTF-' + crypto.randomBytes(4).toString('hex').toUpperCase(),
       staffId: 'admin',
-      message: `${existingIdx !== -1 ? 'Updated' : 'New'} courier address saved for "${toName}" (${recordToSave.id}${city ? ', ' + city : ''})`,
+      message: `${existingIdx !== -1 ? 'Updated' : 'New'} courier address saved for "${toName}" (${recordToSave.id}${city ? ', ' + city : ''}) by ${enteredBy}`,
       type: 'address',
       read: false,
       createdAt: new Date().toISOString()
@@ -1373,21 +1380,21 @@ app.post('/api/addresses', async (req, res) => {
     console.error('Failed to create notification for address save', err);
   }
 
+  let cloudSynced = false;
   if (googleSheetsSync.isConfigured()) {
-    setImmediate(async () => {
-      try {
-        await googleSheetsSync.upsertAddress(recordToSave);
-        console.log(`[GoogleSheets AutoPush] Successfully pushed address (${recordToSave.id}) to live Google Sheet.`);
-      } catch (e) {
-        console.warn('[GoogleSheets] Address upsert background warning:', e.message);
-      }
-    });
+    try {
+      const syncRes = await googleSheetsSync.upsertAddress(recordToSave);
+      cloudSynced = !!(syncRes && syncRes.success);
+      console.log(`[GoogleSheets] Address (${recordToSave.id}) permanent cloud sync:`, cloudSynced);
+    } catch (e) {
+      console.warn('[GoogleSheets] Address upsert warning:', e.message);
+    }
   }
 
-  res.json({ success: true, address: recordToSave });
+  res.json({ success: true, address: recordToSave, cloudSynced });
 });
 
-app.post('/api/addresses/clean-duplicates', (req, res) => {
+app.post('/api/addresses/clean-duplicates', async (req, res) => {
   let addresses = readJson(addressesFile, []);
   const initialLen = addresses.length;
   const seen = new Set();
@@ -1413,29 +1420,43 @@ app.post('/api/addresses/clean-duplicates', (req, res) => {
 
   const removedCount = initialLen - cleaned.length;
   if (removedCount > 0) {
-    writeJson(addressesFile, cleaned);
+    writeJson(addressesFile, cleaned, { skipCloudSync: true });
+    if (googleSheetsSync.isConfigured()) {
+      await googleSheetsSync.pushAddressesOnly(cleaned).catch(() => {});
+    }
   }
   res.json({ success: true, removed: removedCount, total: cleaned.length, addresses: cleaned });
 });
 
 app.put('/api/addresses/:id', async (req, res) => {
   const { id } = req.params;
-  const addresses = readJson(addressesFile, []);
-  const index = addresses.findIndex(a => a.id === id);
+  let addresses = readJson(addressesFile, []);
+  let index = addresses.findIndex(a => a.id === id);
+  if (index === -1 && isVercel && googleSheetsSync.isConfigured()) {
+    try {
+      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: true });
+      if (pulled.success && Array.isArray(pulled.addresses)) {
+        addresses = pulled.addresses;
+        index = addresses.findIndex(a => a.id === id);
+      }
+    } catch (e) {}
+  }
   if (index === -1) {
     return res.status(404).json({ success: false, error: 'Address record not found.' });
   }
 
   const existing = addresses[index];
+  const enteredBy = (req.body.enteredBy || existing.enteredBy || '').trim() || 'Admin / Staff';
   const updated = {
     ...existing,
     ...req.body,
     id: existing.id,
+    enteredBy,
     updatedAt: new Date().toISOString()
   };
 
   addresses[index] = updated;
-  writeJson(addressesFile, addresses);
+  writeJson(addressesFile, addresses, { skipCloudSync: true });
   scheduleDatabaseToExcel(100);
 
   // Notify admin & create permanent history log
@@ -1445,7 +1466,7 @@ app.put('/api/addresses/:id', async (req, res) => {
     notifications.push({
       id: 'NTF-' + crypto.randomBytes(4).toString('hex').toUpperCase(),
       staffId: 'admin',
-      message: `Updated courier address for "${toName}" (${updated.id})`,
+      message: `Updated courier address for "${toName}" (${updated.id}) by ${enteredBy}`,
       type: 'address',
       read: false,
       createdAt: new Date().toISOString()
@@ -1455,23 +1476,31 @@ app.put('/api/addresses/:id', async (req, res) => {
     console.error('Failed to create notification for address update', err);
   }
 
+  let cloudSynced = false;
   if (googleSheetsSync.isConfigured()) {
-    setImmediate(async () => {
-      try {
-        await googleSheetsSync.upsertAddress(updated);
-        console.log(`[GoogleSheets AutoPush] Successfully updated address (${updated.id}) in live Google Sheet.`);
-      } catch (e) {
-        console.warn('[GoogleSheets] Address update background warning:', e.message);
-      }
-    });
+    try {
+      const syncRes = await googleSheetsSync.upsertAddress(updated);
+      cloudSynced = !!(syncRes && syncRes.success);
+      console.log(`[GoogleSheets] Updated address (${updated.id}) permanent cloud sync:`, cloudSynced);
+    } catch (e) {
+      console.warn('[GoogleSheets] Address update warning:', e.message);
+    }
   }
 
-  res.json({ success: true, address: updated });
+  res.json({ success: true, address: updated, cloudSynced });
 });
 
-app.delete('/api/addresses/:id', (req, res) => {
+app.delete('/api/addresses/:id', async (req, res) => {
   const { id } = req.params;
   let addresses = readJson(addressesFile, []);
+  if (isVercel && googleSheetsSync.isConfigured()) {
+    try {
+      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: true });
+      if (pulled.success && Array.isArray(pulled.addresses)) {
+        addresses = pulled.addresses;
+      }
+    } catch (e) {}
+  }
   const initialLen = addresses.length;
   addresses = addresses.filter(a => a.id !== id);
 
@@ -1479,7 +1508,14 @@ app.delete('/api/addresses/:id', (req, res) => {
     return res.status(404).json({ success: false, error: 'Address record not found.' });
   }
 
-  writeJson(addressesFile, addresses);
+  writeJson(addressesFile, addresses, { skipCloudSync: true });
+  if (googleSheetsSync.isConfigured()) {
+    try {
+      await googleSheetsSync.pushAddressesOnly(addresses);
+    } catch (e) {
+      console.warn('[GoogleSheets] Delete address cloud sync warning:', e.message);
+    }
+  }
   res.json({ success: true, id });
 });
 
