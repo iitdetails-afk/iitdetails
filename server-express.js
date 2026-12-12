@@ -1247,11 +1247,9 @@ app.get('/api/addresses', async (req, res) => {
     try {
       const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: forceRefresh || isVercel });
       if (pulled.success && Array.isArray(pulled.addresses)) {
-        if (isVercel) {
-          // On Vercel serverless, Google Sheets is the permanent cross-device source of truth
-          addresses = pulled.addresses;
-        } else if (pulled.addresses.length > 0) {
-          addresses = mergeById(pulled.addresses, addresses, 'id');
+        // Non-destructive merge: preserve all records from both Google Sheets and local storage
+        if (pulled.addresses.length > 0) {
+          addresses = isVercel ? mergeById(addresses, pulled.addresses, 'id') : mergeById(pulled.addresses, addresses, 'id');
         }
         try {
           fs.writeFileSync(addressesFile, JSON.stringify(addresses, null, 2), 'utf8');
@@ -1569,7 +1567,7 @@ app.delete('/api/addresses/:id', async (req, res) => {
   writeJson(addressesFile, addresses, { skipCloudSync: true });
   if (googleSheetsSync.isConfigured()) {
     try {
-      await googleSheetsSync.pushAddressesOnly(addresses);
+      await googleSheetsSync.pushAddressesOnly(addresses, { isDelete: true });
     } catch (e) {
       console.warn('[GoogleSheets] Delete address cloud sync warning:', e.message);
     }

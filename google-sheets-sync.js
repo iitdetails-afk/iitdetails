@@ -162,10 +162,10 @@ class GoogleSheetsSync {
   async sendRequest(url, payload) {
     const postData = JSON.stringify(payload);
 
-    // Prefer native global fetch (Node 18+) with 15s timeout
+    // Prefer native global fetch (Node 18+) with 25s timeout
     if (typeof fetch === 'function') {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 15000);
+      const timer = setTimeout(() => controller.abort(), 25000);
       try {
         const response = await fetch(url, {
           method: 'POST',
@@ -432,7 +432,8 @@ class GoogleSheetsSync {
       const result = await this.sendRequest(config.webAppUrl, payload);
       if (result.success) {
         if (result.counts && !result.action) {
-          return this.pushAddressesOnly([address]);
+          // Never overwrite sheet with a single record; merge with existing sheet records first
+          return this.pushAddressesOnly([address], { isDelete: false });
         }
         this.lastPullTime = 0;
         return { success: true, result };
@@ -445,15 +446,40 @@ class GoogleSheetsSync {
   }
 
   /**
-   * Push only the Address Details sheet (safe for deletes/updates without touching Students or Staff)
+   * Push only the Address Details sheet (non-destructive merge unless options.isDelete === true)
    */
-  async pushAddressesOnly(addresses = []) {
+  async pushAddressesOnly(addresses = [], options = {}) {
     const config = this.getConfig();
     if (!config.webAppUrl || !config.webAppUrl.trim()) return { success: false };
 
     try {
-      const formattedAddresses = excelDb.formatAddressesForSheet(addresses).map((row, idx) => {
-        const src = addresses[idx] || {};
+      let finalAddresses = Array.isArray(addresses) ? [...addresses] : [];
+
+      // Non-destructive safeguard: unless explicitly deleting, merge with existing Google Sheets addresses
+      if (!options.isDelete) {
+        try {
+          const pulled = await this.pullFromGoogleSheets({ force: true });
+          if (pulled.success && Array.isArray(pulled.addresses) && pulled.addresses.length > 0) {
+            const map = new Map();
+            pulled.addresses.forEach(a => {
+              if (a && a.id) map.set(String(a.id).trim().toUpperCase(), a);
+            });
+            finalAddresses.forEach(a => {
+              if (a && a.id) {
+                const k = String(a.id).trim().toUpperCase();
+                const existing = map.get(k);
+                map.set(k, existing ? { ...existing, ...a } : a);
+              }
+            });
+            finalAddresses = Array.from(map.values());
+          }
+        } catch (pullErr) {
+          console.warn('[GoogleSheets] Address safeguard pull skipped:', pullErr.message);
+        }
+      }
+
+      const formattedAddresses = excelDb.formatAddressesForSheet(finalAddresses).map((row, idx) => {
+        const src = finalAddresses[idx] || {};
         if (src.enteredBy && row['Date & Time'] && !String(row['Date & Time']).includes('By:')) {
           row['Date & Time'] = `${row['Date & Time']} | By: ${src.enteredBy}`;
         }
