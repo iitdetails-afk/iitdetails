@@ -1173,7 +1173,7 @@
     if (!submissionId) return null;
 
     try {
-      const response = await fetch('/api/submissions');
+      const response = await fetch('/api/submissions?blocking=true');
       if (response.ok) {
         const submissions = await response.json();
         if (Array.isArray(submissions)) {

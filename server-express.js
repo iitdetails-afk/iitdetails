@@ -369,15 +369,15 @@ function getNextSubmissionId(submissions) {
 
 
 
-// Fast lookup endpoint for student user panel to find and alter existing submissions
-app.get('/api/submission-lookup', (req, res) => {
+// Fast lookup endpoint for student user panel to find and alter existing submissions (cross-device via Google Sheets)
+app.get('/api/submission-lookup', async (req, res) => {
   const q = (req.query.q || '').trim();
   if (!q) return res.status(400).json({ error: 'Query parameter q is required' });
-  const submissions = readJson(submissionsFile, []);
+  let submissions = readJson(submissionsFile, []);
   const cleanQ = q.replace(/\D/g, '');
   const lowerQ = q.toLowerCase();
 
-  const found = submissions.find(s => {
+  const findMatch = (list) => list.find(s => {
     if (s.submissionId && s.submissionId.toLowerCase() === lowerQ) return true;
     if (s.email && s.email.trim().toLowerCase() === lowerQ) return true;
     if (s.mobile1 && s.mobile1.trim() === q) return true;
@@ -389,6 +389,22 @@ app.get('/api/submission-lookup', (req, res) => {
     return false;
   });
 
+  let found = findMatch(submissions);
+
+  // If not found locally (or on Vercel serverless), pull live from Google Sheets across all devices
+  if ((!found || isVercel) && googleSheetsSync.isConfigured()) {
+    try {
+      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: !found || isVercel });
+      if (pulled.success && Array.isArray(pulled.students) && pulled.students.length > 0) {
+        submissions = mergeById(pulled.students, submissions, 'submissionId');
+        try { fs.writeFileSync(submissionsFile, JSON.stringify(submissions, null, 2), 'utf8'); } catch (e) {}
+        found = findMatch(submissions);
+      }
+    } catch (e) {
+      console.warn('[GoogleSheets] Lookup pull warning:', e.message);
+    }
+  }
+
   if (found) {
     res.json({ success: true, submission: found });
   } else {
@@ -397,8 +413,18 @@ app.get('/api/submission-lookup', (req, res) => {
 });
 
 app.post('/api/submit', async (req, res) => {
-  const submissions = readJson(submissionsFile, []);
+  let submissions = readJson(submissionsFile, []);
   const payload = req.body || {};
+
+  // On Vercel serverless, merge with live Google Sheets before checking duplicates or assigning ID-XXXX
+  if (isVercel && googleSheetsSync.isConfigured()) {
+    try {
+      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: true });
+      if (pulled.success && Array.isArray(pulled.students) && pulled.students.length > 0) {
+        submissions = mergeById(submissions, pulled.students, 'submissionId');
+      }
+    } catch (e) {}
+  }
   
   // Find if record already exists by submissionId, or by email, or by name + phone
   let targetIndex = -1;

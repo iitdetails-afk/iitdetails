@@ -1225,9 +1225,9 @@
     btnSubmitForm.disabled = true;
     btnSubmitForm.textContent = isUpdate ? '⚡ Updating & Saving...' : '⚡ Submitting...';
 
-    // Fast Controller with 3.5s safety timeout
+    // Controller with 15s safety timeout for serverless cloud sync
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3500);
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
 
     try {
       const res = await fetch('/api/submit', {
