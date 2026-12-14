@@ -254,35 +254,26 @@ class GoogleSheetsSync {
 
     this.isSyncing = true;
     try {
-      // Non-destructive safeguard: if any entity array is empty and force is not set,
-      // preserve existing records from cache or remote sheet so partial syncs never wipe other sheets
-      if (!options.force && (submissions.length === 0 || staff.length === 0 || addresses.length === 0)) {
-        if (this.cachedData && (this.cachedData.students?.length > 0 || this.cachedData.staff?.length > 0 || this.cachedData.addresses?.length > 0)) {
-          if (submissions.length === 0 && Array.isArray(this.cachedData.students) && this.cachedData.students.length > 0) {
-            submissions = this.cachedData.students;
-          }
-          if (staff.length === 0 && Array.isArray(this.cachedData.staff) && this.cachedData.staff.length > 0) {
-            staff = this.cachedData.staff;
-          }
-          if (addresses.length === 0 && Array.isArray(this.cachedData.addresses) && this.cachedData.addresses.length > 0) {
-            addresses = this.cachedData.addresses;
-          }
-        } else {
+      // Non-destructive safeguard: NEVER wipe any sheet unless options.allowWipe === true
+      if (!options.allowWipe) {
+        let remoteData = this.cachedData;
+        if (!remoteData || (!remoteData.students?.length && !remoteData.staff?.length && !remoteData.addresses?.length)) {
           try {
-            const pulled = await this.pullFromGoogleSheets();
-            if (pulled.success) {
-              if (submissions.length === 0 && Array.isArray(pulled.students) && pulled.students.length > 0) {
-                submissions = pulled.students;
-              }
-              if (staff.length === 0 && Array.isArray(pulled.staff) && pulled.staff.length > 0) {
-                staff = pulled.staff;
-              }
-              if (addresses.length === 0 && Array.isArray(pulled.addresses) && pulled.addresses.length > 0) {
-                addresses = pulled.addresses;
-              }
-            }
+            const pulled = await this.pullFromGoogleSheets({ force: true });
+            if (pulled.success) remoteData = pulled;
           } catch (pullErr) {
             console.warn('[GoogleSheets] Safeguard pull skipped:', pullErr.message);
+          }
+        }
+        if (remoteData) {
+          if (submissions.length === 0 && Array.isArray(remoteData.students) && remoteData.students.length > 0) {
+            submissions = remoteData.students;
+          }
+          if (staff.length === 0 && Array.isArray(remoteData.staff) && remoteData.staff.length > 0) {
+            staff = remoteData.staff;
+          }
+          if (addresses.length === 0 && Array.isArray(remoteData.addresses) && remoteData.addresses.length > 0) {
+            addresses = remoteData.addresses;
           }
         }
       }
@@ -364,7 +355,9 @@ class GoogleSheetsSync {
       const result = await this.sendRequest(config.webAppUrl, payload);
       if (result.success) {
         if (result.counts && !result.action) {
-          return this.pushToGoogleSheets([submission], [], []);
+          const pulled = await this.pullFromGoogleSheets({ force: true }).catch(() => ({}));
+          const mergedSubs = Array.isArray(pulled.students) ? [...pulled.students.filter(s => s.submissionId !== submission.submissionId), submission] : [submission];
+          return this.pushToGoogleSheets(mergedSubs, pulled.staff || [], pulled.addresses || []);
         }
         this.lastPullTime = 0; // invalidate cache
         console.log(`[GoogleSheets] Student ${submission.submissionId || submission.name} permanently saved to live sheet.`);
@@ -397,7 +390,9 @@ class GoogleSheetsSync {
       const result = await this.sendRequest(config.webAppUrl, payload);
       if (result.success) {
         if (result.counts && !result.action) {
-          return this.pushToGoogleSheets([], [staffMember], []);
+          const pulled = await this.pullFromGoogleSheets({ force: true }).catch(() => ({}));
+          const mergedStaff = Array.isArray(pulled.staff) ? [...pulled.staff.filter(s => s.staffId !== staffMember.staffId), staffMember] : [staffMember];
+          return this.pushToGoogleSheets(pulled.students || [], mergedStaff, pulled.addresses || []);
         }
         this.lastPullTime = 0;
         return { success: true, result };

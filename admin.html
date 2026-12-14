@@ -1983,27 +1983,30 @@
   }
 
   async function loadSubmissions() {
+    let localData = [];
+    try { localData = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); } catch { localData = []; }
     try {
-      const r = await fetch('/api/submissions');
+      const r = await fetch('/api/submissions?blocking=true');
       if (r.ok) {
         const d = await r.json();
         if (Array.isArray(d)) {
           if (d.length > 0) {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(d));
-            return d;
-          } else {
-            const localData = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
-            if (localData.length > 0) {
-              console.log('Server is empty, restoring submissions from localStorage...');
-              await restoreDataToServer('submissions', localData);
-              return localData;
-            }
+            // Non-destructive merge with any localStorage records not yet on server
+            const serverIds = new Set(d.map(s => s && s.submissionId).filter(Boolean));
+            const localOnly = localData.filter(s => s && s.submissionId && !serverIds.has(s.submissionId));
+            const merged = [...d, ...localOnly];
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+            return merged;
+          } else if (localData.length > 0) {
+            console.log('Server is empty, restoring submissions from localStorage...');
+            await restoreDataToServer('submissions', localData);
+            return localData;
           }
           return d;
         }
       }
     } catch(e) {}
-    try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); } catch { return []; }
+    return localData;
   }
 
   async function refreshData() {
@@ -2332,27 +2335,30 @@
   let taskAttachmentName = '';
 
   async function loadStaff() {
+    let localData = [];
+    try { localData = JSON.parse(localStorage.getItem(STAFF_STORAGE_KEY) || '[]'); } catch { localData = []; }
     try {
-      const r = await fetch('/api/staff');
+      const r = await fetch('/api/staff?blocking=true');
       if (r.ok) {
         const d = await r.json();
         if (Array.isArray(d)) {
           if (d.length > 0) {
-            localStorage.setItem(STAFF_STORAGE_KEY, JSON.stringify(d));
-            return d;
-          } else {
-            const localData = JSON.parse(localStorage.getItem(STAFF_STORAGE_KEY) || '[]');
-            if (localData.length > 0) {
-              console.log('Server is empty, restoring staff list from localStorage...');
-              await restoreDataToServer('staff', localData);
-              return localData;
-            }
+            // Non-destructive merge with any localStorage records not yet on server
+            const serverIds = new Set(d.map(s => s && s.staffId).filter(Boolean));
+            const localOnly = localData.filter(s => s && s.staffId && !serverIds.has(s.staffId));
+            const merged = [...d, ...localOnly];
+            localStorage.setItem(STAFF_STORAGE_KEY, JSON.stringify(merged));
+            return merged;
+          } else if (localData.length > 0) {
+            console.log('Server is empty, restoring staff list from localStorage...');
+            await restoreDataToServer('staff', localData);
+            return localData;
           }
           return d;
         }
       }
     } catch(e) {}
-    try { return JSON.parse(localStorage.getItem(STAFF_STORAGE_KEY) || '[]'); } catch { return []; }
+    return localData;
   }
 
   function renderStaffList(data) {

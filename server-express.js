@@ -302,7 +302,7 @@ function writeJson(filePath, data, options = {}) {
   fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
   if (filePath === submissionsFile || filePath === staffFile || filePath === addressesFile) {
     scheduleDatabaseToExcel(400);
-    if (!options.skipCloudSync) {
+    if (!options.skipCloudSync && !isVercel) {
       try {
         googleSheetsSync.triggerAutoSync(
           () => readJson(submissionsFile, []),
@@ -446,7 +446,7 @@ app.post('/api/submit', async (req, res) => {
   }
 
   // 1. Permanently save to submissions.json (instant write in < 1ms)
-  writeJson(submissionsFile, submissions);
+  writeJson(submissionsFile, submissions, { skipCloudSync: true });
 
   // 2. Schedule Excel Database sync in background (non-blocking, instant response)
   scheduleDatabaseToExcel(100);
@@ -467,10 +467,19 @@ app.post('/api/submit', async (req, res) => {
     console.error('Failed to create admin notification for submission', err);
   }
 
-  // 4. Return instant response to client in < 10ms!
+  // 4. On Vercel serverless, await Google Sheets push before responding so lambda doesn't kill it
+  if (isVercel && googleSheetsSync.isConfigured()) {
+    try {
+      await googleSheetsSync.upsertStudent(savedRecord);
+    } catch (e) {
+      console.warn('[GoogleSheets] Student upsert warning:', e.message);
+    }
+    return res.json({ success: true, saved: savedRecord, liveSynced: true, action: actionTaken });
+  }
+
+  // 5. Locally: Return instant response to client in < 10ms, push to Google Sheets in background
   res.json({ success: true, saved: savedRecord, liveSynced: true, action: actionTaken });
 
-  // 5. Automatically push student to Google Sheets in background without delaying user
   if (googleSheetsSync.isConfigured()) {
     setImmediate(async () => {
       try {
@@ -487,12 +496,18 @@ app.post('/api/delete', requireAdmin, async (req, res) => {
   const { submissionId } = req.body;
   const submissions = readJson(submissionsFile, []);
   const filtered = submissions.filter(s => s.submissionId !== submissionId);
-  writeJson(submissionsFile, filtered);
+  writeJson(submissionsFile, filtered, { skipCloudSync: true });
 
   if (googleSheetsSync.isConfigured()) {
-    googleSheetsSync.deleteStudent(submissionId).catch(e => {
-      console.warn('[GoogleSheets] Delete sync warning:', e.message);
-    });
+    try {
+      if (isVercel) {
+        await googleSheetsSync.deleteStudent(submissionId);
+      } else {
+        googleSheetsSync.deleteStudent(submissionId).catch(e => {
+          console.warn('[GoogleSheets] Delete sync warning:', e.message);
+        });
+      }
+    } catch (e) {}
   }
 
   res.json({ success: true });
@@ -516,17 +531,19 @@ function getNextStaffId(staff) {
 
 app.get('/api/staff', async (req, res) => {
   const forceRefresh = req.query.refresh === 'true';
-  const isBlocking = req.query.blocking === 'true';
+  const isBlocking = req.query.blocking === 'true' || isVercel || forceRefresh;
 
   let staffList = readJson(staffFile, []);
 
-  // Admin or forced blocking sync if explicitly requested
-  if (isBlocking && googleSheetsSync.isConfigured()) {
+  // Pull live from Google Sheets on Vercel, blocking=true, refresh=true, or empty/stale cache
+  if ((isBlocking || staffList.length === 0 || googleSheetsSync.shouldRefresh()) && googleSheetsSync.isConfigured()) {
     try {
-      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: forceRefresh });
+      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: forceRefresh || isVercel });
       if (pulled.success && Array.isArray(pulled.staff) && pulled.staff.length > 0) {
-        staffList = mergeById(staffList, pulled.staff, 'staffId');
-        fs.writeFileSync(staffFile, JSON.stringify(staffList, null, 2), 'utf8');
+        staffList = isVercel ? mergeById(staffList, pulled.staff, 'staffId') : mergeById(pulled.staff, staffList, 'staffId');
+        try {
+          fs.writeFileSync(staffFile, JSON.stringify(staffList, null, 2), 'utf8');
+        } catch (e) {}
         scheduleDatabaseToExcel();
       }
     } catch (e) {
@@ -540,13 +557,7 @@ app.get('/api/staff', async (req, res) => {
     return publicData;
   });
 
-  // Respond immediately with local cached staff list
   res.json(publicList);
-
-  // Background non-blocking pull if local cache is empty or stale
-  if (!isBlocking && googleSheetsSync.isConfigured() && (staffList.length === 0 || forceRefresh || googleSheetsSync.shouldRefresh())) {
-    triggerBackgroundPull();
-  }
 });
 
 // Admin registers or edits staff
@@ -601,7 +612,7 @@ app.post('/api/staff', requireAdmin, async (req, res) => {
       updatedAt: new Date().toLocaleString()
     };
     
-    writeJson(staffFile, staffList);
+    writeJson(staffFile, staffList, { skipCloudSync: true });
     scheduleDatabaseToExcel(100);
 
     // Notify admin & create permanent history log
@@ -621,14 +632,20 @@ app.post('/api/staff', requireAdmin, async (req, res) => {
     }
 
     if (googleSheetsSync.isConfigured()) {
-      setImmediate(async () => {
-        try {
-          await googleSheetsSync.upsertStaff(staffList[existingIndex]);
-          console.log(`[GoogleSheets AutoPush] Successfully updated staff (${staffId} - ${name}) in live Google Sheet.`);
-        } catch (e) {
+      if (isVercel) {
+        await googleSheetsSync.upsertStaff(staffList[existingIndex]).catch(e => {
           console.warn('[GoogleSheets] Staff edit sync warning:', e.message);
-        }
-      });
+        });
+      } else {
+        setImmediate(async () => {
+          try {
+            await googleSheetsSync.upsertStaff(staffList[existingIndex]);
+            console.log(`[GoogleSheets AutoPush] Successfully updated staff (${staffId} - ${name}) in live Google Sheet.`);
+          } catch (e) {
+            console.warn('[GoogleSheets] Staff edit sync warning:', e.message);
+          }
+        });
+      }
     }
 
     const { passwordHash, salt, ...publicData } = staffList[existingIndex];
@@ -669,7 +686,7 @@ app.post('/api/staff', requireAdmin, async (req, res) => {
   };
   
   staffList.push(newStaff);
-  writeJson(staffFile, staffList);
+  writeJson(staffFile, staffList, { skipCloudSync: true });
   scheduleDatabaseToExcel(100);
 
   // Notify admin & create permanent history log
@@ -689,14 +706,20 @@ app.post('/api/staff', requireAdmin, async (req, res) => {
   }
 
   if (googleSheetsSync.isConfigured()) {
-    setImmediate(async () => {
-      try {
-        await googleSheetsSync.upsertStaff(newStaff);
-        console.log(`[GoogleSheets AutoPush] Successfully pushed new staff (${newStaff.staffId} - ${name}) to live Google Sheet.`);
-      } catch (e) {
+    if (isVercel) {
+      await googleSheetsSync.upsertStaff(newStaff).catch(e => {
         console.warn('[GoogleSheets] New staff sync warning:', e.message);
-      }
-    });
+      });
+    } else {
+      setImmediate(async () => {
+        try {
+          await googleSheetsSync.upsertStaff(newStaff);
+          console.log(`[GoogleSheets AutoPush] Successfully pushed new staff (${newStaff.staffId} - ${name}) to live Google Sheet.`);
+        } catch (e) {
+          console.warn('[GoogleSheets] New staff sync warning:', e.message);
+        }
+      });
+    }
   }
   
   const { passwordHash: ph, salt: st, ...publicData } = newStaff;
@@ -1185,32 +1208,27 @@ app.post('/api/admin/restore-data', requireAdmin, (req, res) => {
 
 app.get('/api/submissions', async (req, res) => {
   const forceRefresh = req.query.refresh === 'true';
-  const isBlocking = req.query.blocking === 'true';
+  const isBlocking = req.query.blocking === 'true' || isVercel || forceRefresh;
 
   let submissions = readJson(submissionsFile, []);
 
-  // Admin or forced blocking sync if explicitly requested
-  if (isBlocking && googleSheetsSync.isConfigured()) {
+  // Pull live from Google Sheets on Vercel, blocking=true, refresh=true, or empty/stale cache
+  if ((isBlocking || submissions.length === 0 || googleSheetsSync.shouldRefresh()) && googleSheetsSync.isConfigured()) {
     try {
-      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: forceRefresh });
+      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: forceRefresh || isVercel });
       if (pulled.success && Array.isArray(pulled.students) && pulled.students.length > 0) {
-        submissions = mergeById(submissions, pulled.students, 'submissionId');
-        fs.writeFileSync(submissionsFile, JSON.stringify(submissions, null, 2), 'utf8');
+        submissions = isVercel ? mergeById(submissions, pulled.students, 'submissionId') : mergeById(pulled.students, submissions, 'submissionId');
+        try {
+          fs.writeFileSync(submissionsFile, JSON.stringify(submissions, null, 2), 'utf8');
+        } catch (e) {}
         scheduleDatabaseToExcel();
       }
     } catch (e) {
       console.warn('[GoogleSheets] Fetch submissions from live sheet failed:', e.message);
     }
-    return res.json(submissions);
   }
 
-  // Instant response with local cached submissions (< 2ms)
   res.json(submissions);
-
-  // Background non-blocking pull if local cache is empty or stale
-  if (!isBlocking && googleSheetsSync.isConfigured() && (submissions.length === 0 || forceRefresh || googleSheetsSync.shouldRefresh())) {
-    triggerBackgroundPull();
-  }
 });
 
 app.get('/api/pages', (req, res) => {
