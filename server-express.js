@@ -1622,11 +1622,35 @@ app.delete('/api/addresses/:id', async (req, res) => {
 });
 
 // ── Master Excel Database API Endpoints (3 Sheets: Staff, Students, Addresses) ──
-app.get('/api/excel/download', (req, res) => {
+app.get('/api/excel/download', async (req, res) => {
   try {
-    const submissions = readJson(submissionsFile, []);
-    const staff = readJson(staffFile, []);
-    const addresses = readJson(addressesFile, []);
+    let submissions = readJson(submissionsFile, []);
+    let staff = readJson(staffFile, []);
+    let addresses = readJson(addressesFile, []);
+
+    // Always merge with live Google Sheets so User Details, Staff, and Addresses from all devices are included
+    if (googleSheetsSync.isConfigured()) {
+      try {
+        const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: true });
+        if (pulled.success) {
+          if (Array.isArray(pulled.students) && pulled.students.length > 0) {
+            submissions = mergeById(pulled.students, submissions, 'submissionId');
+            try { fs.writeFileSync(submissionsFile, JSON.stringify(submissions, null, 2), 'utf8'); } catch (e) {}
+          }
+          if (Array.isArray(pulled.staff) && pulled.staff.length > 0) {
+            staff = mergeById(pulled.staff, staff, 'staffId');
+            try { fs.writeFileSync(staffFile, JSON.stringify(staff, null, 2), 'utf8'); } catch (e) {}
+          }
+          if (Array.isArray(pulled.addresses) && pulled.addresses.length > 0) {
+            addresses = mergeById(pulled.addresses, addresses, 'id');
+            try { fs.writeFileSync(addressesFile, JSON.stringify(addresses, null, 2), 'utf8'); } catch (e) {}
+          }
+        }
+      } catch (e) {
+        console.warn('[ExcelDB] Cloud pull before Excel download warning:', e.message);
+      }
+    }
+
     const buffer = excelDb.getExcelBuffer(submissions, staff, addresses);
     if (!buffer) {
       return res.status(500).json({ success: false, error: 'Failed to generate Excel database' });
@@ -1641,11 +1665,29 @@ app.get('/api/excel/download', (req, res) => {
   }
 });
 
-app.get('/api/excel/status', (req, res) => {
+app.get('/api/excel/status', async (req, res) => {
   try {
-    const submissions = readJson(submissionsFile, []);
-    const staff = readJson(staffFile, []);
-    const addresses = readJson(addressesFile, []);
+    let submissions = readJson(submissionsFile, []);
+    let staff = readJson(staffFile, []);
+    let addresses = readJson(addressesFile, []);
+
+    if (googleSheetsSync.isConfigured() && (isVercel || req.query.refresh === 'true' || googleSheetsSync.shouldRefresh())) {
+      try {
+        const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: isVercel || req.query.refresh === 'true' });
+        if (pulled.success) {
+          if (Array.isArray(pulled.students) && pulled.students.length > 0) {
+            submissions = mergeById(pulled.students, submissions, 'submissionId');
+          }
+          if (Array.isArray(pulled.staff) && pulled.staff.length > 0) {
+            staff = mergeById(pulled.staff, staff, 'staffId');
+          }
+          if (Array.isArray(pulled.addresses) && pulled.addresses.length > 0) {
+            addresses = mergeById(pulled.addresses, addresses, 'id');
+          }
+        }
+      } catch (e) {}
+    }
+
     let fileSize = 0;
     let lastModified = null;
     const excelTarget = fs.existsSync(excelDatabaseFile) ? excelDatabaseFile : (fs.existsSync(excelDatabasePublicFile) ? excelDatabasePublicFile : null);

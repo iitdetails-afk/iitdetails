@@ -147,9 +147,9 @@ function buildWorkbook(submissions = [], staffList = [], addresses = []) {
 
   // 3. Sheet 3: Address Details
   const addressData = formatAddressesForSheet(addresses);
-  const addressSheet = addressData.length
+  const addressSheet = addressData.length 
     ? XLSX.utils.json_to_sheet(addressData)
-    : XLSX.utils.aoa_to_sheet([['S.No', 'Address ID', 'Date & Time', 'To: Recipient Name', 'To: Address Line 1', 'To: Address Line 2', 'To: Address Line 3', 'To: City / District', 'To: State', 'To: Pincode', 'To: Primary Phone', 'To: Extra Phone', 'To: Country', 'From: Sender / Org Name', 'From: Address Line 1', 'From: Address Line 2', 'From: Address Line 3', 'From: City', 'From: State', 'From: Pincode', 'From: Phone', 'From: Extra Phone', 'From: Country']]);
+    : XLSX.utils.aoa_to_sheet([['S.No', 'Address ID', 'Date & Time', 'Entered By', 'To: Recipient Name', 'To: Address Line 1', 'To: Address Line 2', 'To: Address Line 3', 'To: City / District', 'To: State', 'To: Pincode', 'To: Primary Phone', 'To: Extra Phone', 'To: Country', 'From: Sender / Org Name', 'From: Address Line 1', 'From: Address Line 2', 'From: Address Line 3', 'From: City', 'From: State', 'From: Pincode', 'From: Phone', 'From: Extra Phone', 'From: Country']]);
   addressSheet['!cols'] = autoColumnWidths(addressData);
   XLSX.utils.book_append_sheet(wb, addressSheet, 'Address Details');
 
