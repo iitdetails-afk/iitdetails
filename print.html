@@ -618,7 +618,7 @@
     // 2. Try server API
     if (!submission) {
       try {
-        const res = await fetch('/api/submissions');
+        const res = await fetch('/api/submissions?blocking=true');
         if (res.ok) {
           const parsed = await res.json();
           submission = parsed.find(s => s.submissionId === id);

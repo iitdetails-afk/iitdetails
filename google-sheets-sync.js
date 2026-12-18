@@ -74,7 +74,7 @@ class GoogleSheetsSync {
     this.configFilePath = configFilePath;
     this.isSyncing = false;
     this.lastPullTime = 0;
-    this.cacheTTLMs = 60000; // 60 seconds TTL for background freshness
+    this.cacheTTLMs = 5000; // 5 seconds TTL so cross-device edits appear immediately
     this.cachedData = null;
   }
 

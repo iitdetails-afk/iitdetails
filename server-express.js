@@ -564,9 +564,10 @@ app.get('/api/staff', async (req, res) => {
   // Pull live from Google Sheets on Vercel, blocking=true, refresh=true, or empty/stale cache
   if ((isBlocking || staffList.length === 0 || googleSheetsSync.shouldRefresh()) && googleSheetsSync.isConfigured()) {
     try {
-      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: forceRefresh || isVercel });
+      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: isBlocking || forceRefresh || isVercel });
       if (pulled.success && Array.isArray(pulled.staff) && pulled.staff.length > 0) {
-        staffList = isVercel ? mergeById(staffList, pulled.staff, 'staffId') : mergeById(pulled.staff, staffList, 'staffId');
+        // Cloud (pulled) is 1st arg so modifications from other devices always update local/tmp while preserving local-only fields
+        staffList = mergeById(pulled.staff, staffList, 'staffId');
         try {
           fs.writeFileSync(staffFile, JSON.stringify(staffList, null, 2), 'utf8');
         } catch (e) {}
@@ -1241,9 +1242,10 @@ app.get('/api/submissions', async (req, res) => {
   // Pull live from Google Sheets on Vercel, blocking=true, refresh=true, or empty/stale cache
   if ((isBlocking || submissions.length === 0 || googleSheetsSync.shouldRefresh()) && googleSheetsSync.isConfigured()) {
     try {
-      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: forceRefresh || isVercel });
+      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: isBlocking || forceRefresh || isVercel });
       if (pulled.success && Array.isArray(pulled.students) && pulled.students.length > 0) {
-        submissions = isVercel ? mergeById(submissions, pulled.students, 'submissionId') : mergeById(pulled.students, submissions, 'submissionId');
+        // Cloud (pulled) is 1st arg so modifications from other devices always update local/tmp while preserving local-only fields
+        submissions = mergeById(pulled.students, submissions, 'submissionId');
         try {
           fs.writeFileSync(submissionsFile, JSON.stringify(submissions, null, 2), 'utf8');
         } catch (e) {}
@@ -1289,11 +1291,11 @@ app.get('/api/addresses', async (req, res) => {
   // Always pull live from Google Sheets on Vercel, explicit refresh/blocking, empty cache, or stale cache
   if ((isBlocking || addresses.length === 0 || googleSheetsSync.shouldRefresh()) && googleSheetsSync.isConfigured()) {
     try {
-      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: forceRefresh || isVercel });
+      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: isBlocking || forceRefresh || isVercel });
       if (pulled.success && Array.isArray(pulled.addresses)) {
-        // Non-destructive merge: preserve all records from both Google Sheets and local storage
+        // Non-destructive merge: cloud (pulled) wins on shared IDs so modifications from any device always appear, while local-only records are preserved
         if (pulled.addresses.length > 0) {
-          addresses = isVercel ? mergeById(addresses, pulled.addresses, 'id') : mergeById(pulled.addresses, addresses, 'id');
+          addresses = mergeById(pulled.addresses, addresses, 'id');
         }
         try {
           fs.writeFileSync(addressesFile, JSON.stringify(addresses, null, 2), 'utf8');
