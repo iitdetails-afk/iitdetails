@@ -181,6 +181,22 @@ class GoogleSheetsSync {
         } catch (e) {
           throw new Error(`Invalid response from Google Sheets: ${text.slice(0, 300)}`);
         }
+      } catch (fetchErr) {
+        clearTimeout(timer);
+        // Fallback to https.request redirect handler if undici fetch stalls/aborts
+        const fallbackRes = await requestWithRedirect(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'text/plain;charset=utf-8',
+            'Content-Length': Buffer.byteLength(postData)
+          },
+          timeout: 25000
+        }, postData);
+        try {
+          return JSON.parse(fallbackRes.body);
+        } catch (e) {
+          throw new Error(`Invalid response from Google Sheets: ${String(fallbackRes.body || '').slice(0, 300)}`);
+        }
       } finally {
         clearTimeout(timer);
       }

@@ -733,25 +733,21 @@ function getNextStaffId(staff) {
 
 app.get('/api/staff', async (req, res) => {
   const forceRefresh = req.query.refresh === 'true';
-  const isBlocking = req.query.blocking === 'true' || isVercel || forceRefresh;
-
   let staffList = readJson(staffFile, []);
+  const mustBlock = forceRefresh || (isVercel && staffList.length === 0);
 
-  // Pull live from Google Sheets on Vercel, blocking=true, refresh=true, or empty/stale cache
-  if ((isBlocking || staffList.length === 0 || googleSheetsSync.shouldRefresh()) && googleSheetsSync.isConfigured()) {
+  if (mustBlock && googleSheetsSync.isConfigured()) {
     try {
-      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: isBlocking || forceRefresh || isVercel });
+      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: forceRefresh });
       if (pulled.success && Array.isArray(pulled.staff) && pulled.staff.length > 0) {
-        // Cloud (pulled) is 1st arg so modifications from other devices always update local/tmp while preserving local-only fields
         staffList = mergeById(pulled.staff, staffList, 'staffId');
-        try {
-          fs.writeFileSync(staffFile, JSON.stringify(staffList, null, 2), 'utf8');
-        } catch (e) {}
-        scheduleDatabaseToExcel();
+        writeJson(staffFile, staffList, { skipCloudSync: true });
       }
     } catch (e) {
       console.warn('[GoogleSheets] Fetch staff from live sheet failed:', e.message);
     }
+  } else if (googleSheetsSync.isConfigured() && (staffList.length === 0 || googleSheetsSync.shouldRefresh())) {
+    triggerBackgroundPull();
   }
 
   // Strip sensitive salt/hash from response
@@ -1716,25 +1712,21 @@ app.post('/api/admin/restore-data', requireAdmin, (req, res) => {
 
 app.get('/api/submissions', async (req, res) => {
   const forceRefresh = req.query.refresh === 'true';
-  const isBlocking = req.query.blocking === 'true' || isVercel || forceRefresh;
-
   let submissions = readJson(submissionsFile, []);
+  const mustBlock = forceRefresh || (isVercel && submissions.length === 0);
 
-  // Pull live from Google Sheets on Vercel, blocking=true, refresh=true, or empty/stale cache
-  if ((isBlocking || submissions.length === 0 || googleSheetsSync.shouldRefresh()) && googleSheetsSync.isConfigured()) {
+  if (mustBlock && googleSheetsSync.isConfigured()) {
     try {
-      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: isBlocking || forceRefresh || isVercel });
+      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: forceRefresh });
       if (pulled.success && Array.isArray(pulled.students) && pulled.students.length > 0) {
-        // Cloud (pulled) is 1st arg so modifications from other devices always update local/tmp while preserving local-only fields
         submissions = mergeById(pulled.students, submissions, 'submissionId');
-        try {
-          fs.writeFileSync(submissionsFile, JSON.stringify(submissions, null, 2), 'utf8');
-        } catch (e) {}
-        scheduleDatabaseToExcel();
+        writeJson(submissionsFile, submissions, { skipCloudSync: true });
       }
     } catch (e) {
       console.warn('[GoogleSheets] Fetch submissions from live sheet failed:', e.message);
     }
+  } else if (googleSheetsSync.isConfigured() && (submissions.length === 0 || googleSheetsSync.shouldRefresh())) {
+    triggerBackgroundPull();
   }
 
   res.json(submissions);

@@ -2355,6 +2355,29 @@
     } catch (e) {}
   }
 
+  function applySyncStatusUI(data) {
+    if (!data) return;
+    const badge = document.getElementById('dashSyncBadge');
+    const timeEl = document.getElementById('dashSyncTime');
+    if (badge) {
+      badge.textContent = data.status || 'Synced';
+      if (data.status === 'Failed') {
+        badge.style.background = 'rgba(239,68,68,0.12)';
+        badge.style.color = '#dc2626';
+      } else if (data.status === 'Pending') {
+        badge.style.background = 'rgba(245,158,11,0.12)';
+        badge.style.color = '#d97706';
+      } else {
+        badge.style.background = 'rgba(16,185,129,0.12)';
+        badge.style.color = '#059669';
+      }
+    }
+    if (timeEl) {
+      const ts = data.lastSyncAt ? new Date(data.lastSyncAt).toLocaleString('en-IN') : 'Active';
+      timeEl.textContent = `Last synced: ${ts}${data.pendingCount ? ' · ' + data.pendingCount + ' pending' : ''}`;
+    }
+  }
+
   async function loadDashSyncStatus() {
     const token = localStorage.getItem('iitAdminToken') || '';
     if (!token) return;
@@ -2362,25 +2385,7 @@
       const res = await fetch('/api/admin/sync-status', { headers: { Authorization: 'Bearer ' + token } });
       if (!res.ok) return;
       const data = await res.json();
-      const badge = document.getElementById('dashSyncBadge');
-      const timeEl = document.getElementById('dashSyncTime');
-      if (badge) {
-        badge.textContent = data.status || 'Synced';
-        if (data.status === 'Failed') {
-          badge.style.background = 'rgba(239,68,68,0.12)';
-          badge.style.color = '#dc2626';
-        } else if (data.status === 'Pending') {
-          badge.style.background = 'rgba(245,158,11,0.12)';
-          badge.style.color = '#d97706';
-        } else {
-          badge.style.background = 'rgba(16,185,129,0.12)';
-          badge.style.color = '#059669';
-        }
-      }
-      if (timeEl) {
-        const ts = data.lastSyncAt ? new Date(data.lastSyncAt).toLocaleString('en-IN') : 'Active';
-        timeEl.textContent = `Last synced: ${ts}${data.pendingCount ? ' · ' + data.pendingCount + ' pending' : ''}`;
-      }
+      applySyncStatusUI(data);
       if (data.counts && typeof data.counts.history === 'number') {
         historyTotalCount = data.counts.history;
         renderStats();
@@ -2413,34 +2418,32 @@
   }
 
   async function refreshData() {
-    allSubmissions = await loadSubmissions();
-    populateSubDeptFilter();
-    renderRecent();
-    renderSubmissions();
-    document.getElementById('countBadge').textContent = allSubmissions.length;
-    document.getElementById('subCount').textContent = allSubmissions.length;
-    
-    allStaff = await loadStaff();
-    populateStaffDeptFilter();
-    renderStaffList();
-
-    await loadAddressesAdmin();
-    await loadDashSyncStatus();
-    renderStats();
-
-    // Live SSE + 30s background polling so multi-device submissions appear automatically
+    const tk = localStorage.getItem('iitAdminToken') || '';
     try {
-      const ev = new EventSource('/api/events');
-      ev.onmessage = (msg) => {
-        try {
-          const d = JSON.parse(msg.data);
-          if (d.type === 'data-changed') refreshData();
-        } catch (e) {}
-      };
+      const dashRes = await fetch('/api/admin/dashboard', { headers: { Authorization: 'Bearer ' + tk } });
+      if (dashRes.ok) {
+        const dash = await dashRes.json();
+        if (dash.success) {
+          allSubmissions = dash.students || [];
+          allStaff = dash.staff || [];
+          allAddresses = dash.addresses || [];
+          historyTotalCount = dash.counts?.history || 0;
+          populateSubDeptFilter();
+          populateStaffDeptFilter();
+          renderRecent();
+          renderSubmissions();
+          renderStaffList();
+          renderAdminAddresses();
+          renderStats();
+          applySyncStatusUI(dash.syncStatus);
+          document.getElementById('countBadge').textContent = allSubmissions.length;
+          document.getElementById('subCount').textContent = allSubmissions.length;
+          showToast('Data refreshed.', 'success');
+          return;
+        }
+      }
     } catch (e) {}
-    setInterval(() => { refreshData(); }, 30000);
-    
-    showToast('Data refreshed.', 'success');
+    showToast('Could not refresh data.', 'error');
   }
 
   // ── Stats ──
@@ -3878,6 +3881,7 @@
           renderStaffList();
           renderAdminAddresses();
           renderStats();
+          applySyncStatusUI(dash.syncStatus);
           document.getElementById('countBadge').textContent = allSubmissions.length;
           document.getElementById('subCount').textContent = allSubmissions.length;
           fastLoaded = true;
@@ -3897,9 +3901,15 @@
       renderStaffList();
       await loadAddressesAdmin();
       renderStats();
+      await loadDashSyncStatus();
     }
 
-    await loadDashSyncStatus();
+    // Load secondary panels in parallel without blocking dashboard display
+    Promise.allSettled([
+      loadAdminNotifications(),
+      loadAdminConfig(),
+      loadGoogleSheetsConfig()
+    ]);
 
     // Live SSE + 30s background polling so multi-device submissions appear automatically
     try {
@@ -3912,18 +3922,7 @@
       };
     } catch (e) {}
     setInterval(() => { refreshData(); }, 30000);
-
-    // Load admin notifications immediately
-    await loadAdminNotifications();
-
-    // Poll notifications every 30 seconds
     setInterval(pollAdminNotifications, 30 * 1000);
-
-    // Load admin configuration (timing settings)
-    await loadAdminConfig();
-
-    // Load Google Sheets cloud sync settings
-    await loadGoogleSheetsConfig();
     
     // Poll session validity every 2 minutes — auto-kick if stolen
     setInterval(async () => {

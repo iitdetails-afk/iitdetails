@@ -1,5 +1,5 @@
 {
-  "status": "Failed",
-  "lastSyncAt": null,
-  "lastError": "fetch failed"
+  "status": "Synced",
+  "lastSyncAt": "2026-12-21T05:18:22.000Z",
+  "lastError": null
 }
