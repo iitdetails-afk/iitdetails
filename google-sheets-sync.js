@@ -157,9 +157,24 @@ class GoogleSheetsSync {
   }
 
   /**
-   * Unified request sender using native fetch or requestWithRedirect
+   * Unified request sender using native fetch or requestWithRedirect with automatic transient retry
    */
-  async sendRequest(url, payload) {
+  async sendRequest(url, payload, maxRetries = 2) {
+    let lastError = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        return await this._sendRequestOnce(url, payload);
+      } catch (err) {
+        lastError = err;
+        if (attempt < maxRetries) {
+          await new Promise(r => setTimeout(r, 750 * (attempt + 1)));
+        }
+      }
+    }
+    throw lastError;
+  }
+
+  async _sendRequestOnce(url, payload) {
     const postData = JSON.stringify(payload);
 
     // Prefer native global fetch (Node 18+) with 25s timeout

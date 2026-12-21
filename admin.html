@@ -2276,25 +2276,33 @@
     }).join('');
   }
 
+  const inFlightDeletes = new Set();
+
   async function deleteAdminAddress(id) {
-    if (!id || !confirm(`Delete address ${id}? This action is permanent (audit history will be kept).`)) return;
+    if (!id || inFlightDeletes.has('addr:' + id)) return;
+    if (!confirm(`Delete address ${id}? This action is permanent (audit history will be kept).`)) return;
+    inFlightDeletes.add('addr:' + id);
     const token = localStorage.getItem('iitAdminToken') || '';
     try {
       const res = await fetch('/api/addresses/' + encodeURIComponent(id), {
         method: 'DELETE',
         headers: token ? { Authorization: 'Bearer ' + token } : {}
       });
+      if (res.status === 401) { forceLogout('Session expired.'); return; }
       if (res.ok) {
         allAddresses = allAddresses.filter(a => a.id !== id);
         renderAdminAddresses();
         renderStats();
+        renderRecent();
         showToast(`Address ${id} deleted.`, 'error');
       } else {
         const d = await res.json().catch(() => ({}));
         showToast(d.error || 'Failed to delete address.', 'error');
       }
     } catch (e) {
-      showToast('Failed to delete address.', 'error');
+      showToast('Failed to delete address. Check your connection.', 'error');
+    } finally {
+      inFlightDeletes.delete('addr:' + id);
     }
   }
 
@@ -2589,7 +2597,9 @@
 
   // ── Delete ──
   async function deleteSubmission(id) {
-    if (!id || !confirm(`Delete submission ${id}? This cannot be undone.`)) return;
+    if (!id || inFlightDeletes.has('stu:' + id)) return;
+    if (!confirm(`Delete submission ${id}? This cannot be undone.`)) return;
+    inFlightDeletes.add('stu:' + id);
     const token = localStorage.getItem('iitAdminToken') || '';
     try {
       const r = await fetch('/api/delete', {
@@ -2598,17 +2608,25 @@
         body: JSON.stringify({ submissionId: id })
       });
       if (r.status === 401) { forceLogout('Session expired.'); return; }
-      if (!r.ok) throw new Error();
-    } catch(e) {}
-    allSubmissions = allSubmissions.filter(s => s.submissionId !== id);
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(allSubmissions)); } catch{}
-    renderStats();
-    renderRecent();
-    renderSubmissions();
-    document.getElementById('countBadge').textContent = allSubmissions.length;
-    document.getElementById('subCount').textContent = allSubmissions.length;
-    showToast(`Submission ${id} deleted.`, 'error');
-    if (currentModalId === id) closeModal();
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        showToast(d.error || `Failed to delete submission ${id}.`, 'error');
+        return;
+      }
+      allSubmissions = allSubmissions.filter(s => s.submissionId !== id);
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(allSubmissions)); } catch{}
+      renderStats();
+      renderRecent();
+      renderSubmissions();
+      document.getElementById('countBadge').textContent = allSubmissions.length;
+      document.getElementById('subCount').textContent = allSubmissions.length;
+      showToast(`Submission ${id} deleted.`, 'error');
+      if (currentModalId === id) closeModal();
+    } catch (e) {
+      showToast(`Network error deleting submission ${id}. Original record preserved.`, 'error');
+    } finally {
+      inFlightDeletes.delete('stu:' + id);
+    }
   }
 
   // ── Detail Modal ──
@@ -3310,9 +3328,11 @@
   }
 
   async function deleteStaff(id) {
-    if (!id || !confirm(`Delete staff member ${id}? This action is permanent.`)) return;
+    if (!id || inFlightDeletes.has('stf:' + id)) return;
+    if (!confirm(`Delete staff member ${id}? This action is permanent.`)) return;
+    inFlightDeletes.add('stf:' + id);
     const token = localStorage.getItem('iitAdminToken') || '';
-    
+
     try {
       const r = await fetch('/api/staff/delete', {
         method: 'POST',
@@ -3325,19 +3345,18 @@
         showToast(data.error || 'Failed to delete staff member.', 'error');
         return;
       }
-      
-      // Update local state and sync storage
+
       allStaff = allStaff.filter(s => s.staffId !== id);
-      localStorage.setItem(STAFF_STORAGE_KEY, JSON.stringify(allStaff));
-      
+      try { localStorage.setItem(STAFF_STORAGE_KEY, JSON.stringify(allStaff)); } catch {}
+
       showToast(`Staff member ${id} deleted successfully.`, 'success');
       renderStaffList();
-    } catch(e) {
-      // Offline fallback deletion
-      allStaff = allStaff.filter(s => s.staffId !== id);
-      localStorage.setItem(STAFF_STORAGE_KEY, JSON.stringify(allStaff));
-      showToast(`Staff member ${id} deleted (offline mode).`, 'success');
-      renderStaffList();
+      renderStats();
+      renderRecent();
+    } catch (e) {
+      showToast(`Network error deleting staff member ${id}. Original record preserved.`, 'error');
+    } finally {
+      inFlightDeletes.delete('stf:' + id);
     }
   }
 
