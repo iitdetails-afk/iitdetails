@@ -1,14 +1,14 @@
 {
   "enabled": true,
-  "webAppUrl": "https://script.google.com/macros/s/AKfycbx_luyKLX-eXPnOibeVsWLxaZps0nC_K_FGEEFKKFEE8FhIt-YKaxmD29fgbYccXdcM/exec",
+  "webAppUrl": "https://script.google.com/macros/s/AKfycbzb99mPET0IMUtEIddrzqXVAj0dRT9uB5T--sUCh8ByjkJbwf0LWmEqpVAxu5DxIwcO/exec",
   "spreadsheetUrl": "https://docs.google.com/spreadsheets/d/1pqBKWRtoJJJX9JE5pgoEevwkthjicMLLnowEbFCPihY/edit",
   "spreadsheetName": "iit details",
   "autoSync": true,
-  "lastSyncTime": "2026-12-18T07:10:18.933Z",
-  "lastSyncStatus": "Success",
+  "lastSyncTime": "2026-12-21T05:41:40.551Z",
+  "lastSyncStatus": "Failed: fetch failed",
   "lastSyncCounts": {
-    "staff": 1,
-    "students": 2,
-    "addresses": 3
+    "staff": 0,
+    "students": 1,
+    "addresses": 0
   }
 }

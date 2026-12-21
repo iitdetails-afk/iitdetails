@@ -66,7 +66,7 @@ function requestWithRedirect(url, options = {}, postData = null, maxRedirects = 
 }
 
 // Fixed permanent Master Database URLs - auto-connected on ALL devices and deployments
-const MASTER_WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbx_luyKLX-eXPnOibeVsWLxaZps0nC_K_FGEEFKKFEE8FhIt-YKaxmD29fgbYccXdcM/exec';
+const MASTER_WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbzb99mPET0IMUtEIddrzqXVAj0dRT9uB5T--sUCh8ByjkJbwf0LWmEqpVAxu5DxIwcO/exec';
 const MASTER_SPREADSHEET_URL = 'https://docs.google.com/spreadsheets/d/1pqBKWRtoJJJX9JE5pgoEevwkthjicMLLnowEbFCPihY/edit';
 
 class GoogleSheetsSync {
