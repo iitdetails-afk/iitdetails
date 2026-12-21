@@ -190,5 +190,21 @@
     "type": "submission",
     "read": true,
     "createdAt": "2026-11-27T06:57:34.058Z"
+  },
+  {
+    "id": "NTF-127B924E",
+    "staffId": "admin",
+    "message": "New courier address saved for \"kishoor kumar N\" (ADDR-3637-488, namakkal) by Admin",
+    "type": "address",
+    "read": true,
+    "createdAt": "2026-12-10T12:48:33.669Z"
+  },
+  {
+    "id": "NTF-A043C331",
+    "staffId": "admin",
+    "message": "New courier address saved for \"kishoor kumar N\" (ADDR-0002, namakkal) by Admin",
+    "type": "address",
+    "read": true,
+    "createdAt": "2026-12-10T12:54:53.341Z"
   }
 ]

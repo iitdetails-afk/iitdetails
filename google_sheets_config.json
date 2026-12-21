@@ -4,11 +4,11 @@
   "spreadsheetUrl": "https://docs.google.com/spreadsheets/d/1pqBKWRtoJJJX9JE5pgoEevwkthjicMLLnowEbFCPihY/edit",
   "spreadsheetName": "iit details",
   "autoSync": true,
-  "lastSyncTime": "2026-11-28T05:31:13.965Z",
+  "lastSyncTime": "2026-12-14T05:45:04.040Z",
   "lastSyncStatus": "Success",
   "lastSyncCounts": {
     "staff": 1,
-    "students": 2,
-    "addresses": 1
+    "students": 0,
+    "addresses": 3
   }
 }
