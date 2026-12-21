@@ -120,6 +120,47 @@ function requireStaff(req, res, next) {
 app.use(express.json({ limit: '50mb' }));
 app.use(express.static(__dirname));
 
+// ── Rate Limiting (120 API requests / min per IP) ──
+const apiRateMap = new Map();
+app.use('/api/', (req, res, next) => {
+  const ip = req.ip || req.connection?.remoteAddress || 'unknown';
+  const now = Date.now();
+  let rec = apiRateMap.get(ip);
+  if (!rec || now - rec.start > 60000) {
+    rec = { start: now, count: 1 };
+    apiRateMap.set(ip, rec);
+  } else {
+    rec.count += 1;
+  }
+  if (rec.count > 120) {
+    return res.status(429).json({ success: false, error: 'Too many requests. Please slow down.' });
+  }
+  next();
+});
+
+// ── Real-Time Server-Sent Events (SSE) for Multi-Device Auto-Refresh ──
+const sseClients = new Set();
+app.get('/api/events', (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+  res.write(`data: ${JSON.stringify({ type: 'connected', ts: Date.now() })}\n\n`);
+  sseClients.add(res);
+  req.on('close', () => sseClients.delete(res));
+});
+
+function broadcastDataChange(entityType, action, recordId) {
+  const payload = JSON.stringify({ type: 'data-changed', entityType, action, recordId, ts: Date.now() });
+  sseClients.forEach(client => {
+    try {
+      client.write(`data: ${payload}\n\n`);
+    } catch (e) {
+      sseClients.delete(client);
+    }
+  });
+}
+
 app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'index.html'));
 });
@@ -334,7 +375,7 @@ function updateSyncState(patch) {
   }
 }
 
-function recordSubmissionHistory({ recordType, referenceId, action, summary, syncStatus = 'Pending', submittedBy = 'System' }) {
+function recordSubmissionHistory({ recordType, referenceId, action, summary, syncStatus = 'Pending', submittedBy = 'System', previousData = null, updatedData = null }) {
   try {
     const list = readJson(historyFile, []);
     const now = new Date();
@@ -345,6 +386,8 @@ function recordSubmissionHistory({ recordType, referenceId, action, summary, syn
       referenceId: referenceId || '',
       action: action || 'Created',
       summary: summary || '',
+      previousData: previousData || null,
+      updatedData: updatedData || null,
       submissionDate: now.toISOString().slice(0, 10),
       submissionTime: now.toTimeString().slice(0, 8),
       createdAt: now.toISOString(),
@@ -509,6 +552,9 @@ app.post('/api/submit', async (req, res) => {
   let actionTaken = 'created';
 
   if (targetIndex !== -1) {
+    if (!isValidToken(getAuthToken(req))) {
+      return res.status(403).json({ success: false, error: 'Forbidden — only Admin can edit existing student records.' });
+    }
     const origId = submissions[targetIndex].submissionId;
     savedRecord = {
       ...submissions[targetIndex],
@@ -531,6 +577,7 @@ app.post('/api/submit', async (req, res) => {
 
   // 1. Permanently save to submissions.json (instant write in < 1ms)
   writeJson(submissionsFile, submissions, { skipCloudSync: true });
+  broadcastDataChange('student', actionTaken, savedRecord.submissionId);
 
   // 2. Schedule Excel Database sync in background (non-blocking, instant response)
   scheduleDatabaseToExcel(100);
@@ -680,11 +727,15 @@ app.get('/api/staff', async (req, res) => {
   res.json(publicList);
 });
 
-// Admin registers or edits staff
-app.post('/api/staff', requireAdmin, async (req, res) => {
+// Register or edit staff (Normal users can submit NEW staff; only Admin can edit existing staff)
+app.post('/api/staff', async (req, res) => {
   const staffList = readJson(staffFile, []);
   const payload = req.body;
   const { staffId, name, mobile, email, department, role, password, status, photo, docName, docBase64, isEdit } = payload;
+
+  if (isEdit && !isValidToken(getAuthToken(req))) {
+    return res.status(403).json({ success: false, error: 'Forbidden — only Admin can edit existing staff records.' });
+  }
   
   if (!name || !mobile || !email || !role || !department) {
     return res.status(400).json({ success: false, error: 'Name, Mobile, Email, Department, and Role/Designation are required fields.' });
@@ -1692,7 +1743,7 @@ app.post('/api/students', (req, res) => {
   return app.handle(req, res);
 });
 
-app.put('/api/students/:id', async (req, res) => {
+app.put('/api/students/:id', requireAdmin, async (req, res) => {
   const id = req.params.id;
   let submissions = readJson(submissionsFile, []);
   let idx = submissions.findIndex(s => s.submissionId === id);
@@ -1926,6 +1977,9 @@ app.post('/api/addresses', async (req, res) => {
   });
 
   if (existingIdx !== -1) {
+    if (!isValidToken(getAuthToken(req))) {
+      return res.status(403).json({ success: false, error: 'Forbidden — only Admin can edit existing address records.' });
+    }
     // Retain original ID and update in-place to prevent repeated duplicate entries
     const origId = addresses[existingIdx].id || recordToSave.id;
     recordToSave.id = origId;
@@ -1936,6 +1990,7 @@ app.post('/api/addresses', async (req, res) => {
   }
 
   writeJson(addressesFile, addresses, { skipCloudSync: true });
+  broadcastDataChange('address', existingIdx !== -1 ? 'updated' : 'created', recordToSave.id);
   scheduleDatabaseToExcel(100);
 
   // Notify admin & create permanent history log
@@ -2006,7 +2061,7 @@ app.post('/api/addresses', async (req, res) => {
   }
 });
 
-app.post('/api/addresses/clean-duplicates', async (req, res) => {
+app.post('/api/addresses/clean-duplicates', requireAdmin, async (req, res) => {
   let addresses = readJson(addressesFile, []);
   const initialLen = addresses.length;
   const seen = new Set();
@@ -2040,7 +2095,7 @@ app.post('/api/addresses/clean-duplicates', async (req, res) => {
   res.json({ success: true, removed: removedCount, total: cleaned.length, addresses: cleaned });
 });
 
-app.put('/api/addresses/:id', async (req, res) => {
+app.put('/api/addresses/:id', requireAdmin, async (req, res) => {
   const { id } = req.params;
   let addresses = readJson(addressesFile, []);
   let index = addresses.findIndex(a => a.id === id);
@@ -2069,6 +2124,7 @@ app.put('/api/addresses/:id', async (req, res) => {
 
   addresses[index] = updated;
   writeJson(addressesFile, addresses, { skipCloudSync: true });
+  broadcastDataChange('address', 'updated', updated.id);
   scheduleDatabaseToExcel(100);
 
   // Notify admin & create permanent history log
@@ -2117,7 +2173,7 @@ app.put('/api/addresses/:id', async (req, res) => {
   }
 });
 
-app.delete('/api/addresses/:id', async (req, res) => {
+app.delete('/api/addresses/:id', requireAdmin, async (req, res) => {
   const { id } = req.params;
   let addresses = readJson(addressesFile, []);
   if (isVercel && googleSheetsSync.isConfigured()) {
@@ -2137,6 +2193,7 @@ app.delete('/api/addresses/:id', async (req, res) => {
   }
 
   writeJson(addressesFile, addresses, { skipCloudSync: true });
+  broadcastDataChange('address', 'deleted', id);
   const delAddrHist = recordSubmissionHistory({
     recordType: 'Address',
     referenceId: id,

@@ -894,6 +894,7 @@
           <span style="font-size: 13px; font-weight: 700; color: var(--text);">📊 Excel &amp; Cloud Sync:</span>
           <span id="dashSyncBadge" class="sub-id-badge" style="background: rgba(16,185,129,0.12); color: var(--green);">Synced</span>
           <span id="dashSyncTime" style="font-size: 12px; color: var(--text3);">Checking status...</span>
+          <span class="sub-id-badge" style="background: rgba(99,102,241,0.12); color: var(--purple);">📅 Today: <strong id="statDashToday">0</strong></span>
         </div>
         <div style="display: flex; gap: 8px; flex-wrap: wrap;">
           <button class="btn btn-purple btn-sm" id="dashSyncNowBtn" onclick="syncAllNowAdmin()">🔄 Sync Now</button>
@@ -1188,6 +1189,9 @@
               <span>🔍</span>
               <input type="text" id="addrSearchInput" placeholder="Search name, address, phone, city…" oninput="renderAdminAddresses()">
             </div>
+            <select id="addrLocationFilter" onchange="renderAdminAddresses()" style="padding:8px 12px; background:var(--surface2); border:1px solid var(--border); border-radius:var(--radius-sm); color:var(--text); font-size:12px; outline:none;">
+              <option value="">All Locations</option>
+            </select>
             <select id="addrSortSelect" onchange="renderAdminAddresses()" style="padding:8px 12px; background:var(--surface2); border:1px solid var(--border); border-radius:var(--radius-sm); color:var(--text); font-size:12px; outline:none;">
               <option value="newest">Newest First</option>
               <option value="oldest">Oldest First</option>
@@ -1319,8 +1323,11 @@
             </div>
             <div class="search-bar" style="flex:1; max-width:360px;">
               <span>🔍</span>
-              <input type="text" id="staffSearchInput" placeholder="Search by name, role, mobile, email..." oninput="filterStaff()">
+              <input type="text" id="staffSearchInput" placeholder="Search by name, ID, role, mobile, email..." oninput="filterStaff()">
             </div>
+            <select id="staffDeptFilter" onchange="filterStaff()" style="padding:8px 12px; background:var(--surface2); border:1px solid var(--border); border-radius:var(--radius-sm); color:var(--text); font-size:12px; outline:none;">
+              <option value="">All Departments</option>
+            </select>
           </div>
           <div>
             <button class="btn btn-purple btn-sm" onclick="openStaffModal()">+ Add Staff Member</button>
@@ -2211,14 +2218,30 @@
     if (!tbody) return;
 
     const q = (document.getElementById('addrSearchInput')?.value || '').toLowerCase().trim();
+    const locFilter = (document.getElementById('addrLocationFilter')?.value || '').toLowerCase().trim();
     const sortBy = document.getElementById('addrSortSelect')?.value || 'newest';
+
+    // Populate location dropdown if needed
+    const locSel = document.getElementById('addrLocationFilter');
+    if (locSel) {
+      const prev = locSel.value;
+      const locs = new Set();
+      allAddresses.forEach(a => {
+        const c = (a?.to?.city || '').trim();
+        if (c) locs.add(c);
+      });
+      locSel.innerHTML = '<option value="">All Locations</option>' + Array.from(locs).sort().map(l => `<option value="${l}">${l}</option>`).join('');
+      if (locs.has(prev)) locSel.value = prev;
+    }
 
     let list = allAddresses.filter(a => {
       if (!a) return false;
       const to = a.to || {};
       const from = a.from || {};
       const hay = `${a.id || ''} ${a.enteredBy || ''} ${to.name || ''} ${to.line1 || ''} ${to.city || ''} ${to.state || ''} ${to.pincode || ''} ${to.phone || ''} ${from.name || ''}`.toLowerCase();
-      return !q || hay.includes(q);
+      const matchQ = !q || hay.includes(q);
+      const matchLoc = !locFilter || (to.city || '').toLowerCase() === locFilter;
+      return matchQ && matchLoc;
     });
 
     if (sortBy === 'oldest') {
@@ -2255,13 +2278,20 @@
 
   async function deleteAdminAddress(id) {
     if (!id || !confirm(`Delete address ${id}? This action is permanent (audit history will be kept).`)) return;
+    const token = localStorage.getItem('iitAdminToken') || '';
     try {
-      const res = await fetch('/api/addresses/' + encodeURIComponent(id), { method: 'DELETE' });
+      const res = await fetch('/api/addresses/' + encodeURIComponent(id), {
+        method: 'DELETE',
+        headers: token ? { Authorization: 'Bearer ' + token } : {}
+      });
       if (res.ok) {
         allAddresses = allAddresses.filter(a => a.id !== id);
         renderAdminAddresses();
         renderStats();
         showToast(`Address ${id} deleted.`, 'error');
+      } else {
+        const d = await res.json().catch(() => ({}));
+        showToast(d.error || 'Failed to delete address.', 'error');
       }
     } catch (e) {
       showToast('Failed to delete address.', 'error');
@@ -2391,11 +2421,24 @@
     document.getElementById('subCount').textContent = allSubmissions.length;
     
     allStaff = await loadStaff();
+    populateStaffDeptFilter();
     renderStaffList();
 
     await loadAddressesAdmin();
     await loadDashSyncStatus();
     renderStats();
+
+    // Live SSE + 30s background polling so multi-device submissions appear automatically
+    try {
+      const ev = new EventSource('/api/events');
+      ev.onmessage = (msg) => {
+        try {
+          const d = JSON.parse(msg.data);
+          if (d.type === 'data-changed') refreshData();
+        } catch (e) {}
+      };
+    } catch (e) {}
+    setInterval(() => { refreshData(); }, 30000);
     
     showToast('Data refreshed.', 'success');
   }
@@ -2406,10 +2449,16 @@
     const staffEl = document.getElementById('statDashStaff');
     const addrEl = document.getElementById('statDashAddress');
     const histEl = document.getElementById('statDashHistory');
+    const todayEl = document.getElementById('statDashToday');
+    const todayStr = new Date().toLocaleDateString();
+    const todayCount = allSubmissions.filter(s => {
+      try { return new Date(s.submittedAt).toLocaleDateString() === todayStr; } catch { return false; }
+    }).length;
     if (totalEl) totalEl.textContent = allSubmissions.length;
     if (staffEl) staffEl.textContent = allStaff.length;
     if (addrEl) addrEl.textContent = allAddresses.length;
     if (histEl) histEl.textContent = historyTotalCount || (allSubmissions.length + allStaff.length + allAddresses.length);
+    if (todayEl) todayEl.textContent = todayCount;
   }
 
   function populateSubDeptFilter() {
@@ -2875,17 +2924,31 @@
     }).join('');
   }
 
+  function populateStaffDeptFilter() {
+    const sel = document.getElementById('staffDeptFilter');
+    if (!sel) return;
+    const prev = sel.value;
+    const depts = new Set();
+    allStaff.forEach(s => { if (s.department && s.department.trim()) depts.add(s.department.trim()); });
+    sel.innerHTML = '<option value="">All Departments</option>' + Array.from(depts).sort().map(d => `<option value="${d}">${d}</option>`).join('');
+    if (depts.has(prev)) sel.value = prev;
+  }
+
   function filterStaff() {
-    const q = document.getElementById('staffSearchInput').value.toLowerCase().trim();
-    if (!q) { renderStaffList(); return; }
-    const filtered = allStaff.filter(s =>
-      (s.staffId || '').toLowerCase().includes(q) ||
-      (s.name || '').toLowerCase().includes(q) ||
-      (s.role || '').toLowerCase().includes(q) ||
-      (s.department || '').toLowerCase().includes(q) ||
-      (s.mobile || '').toLowerCase().includes(q) ||
-      (s.email || '').toLowerCase().includes(q)
-    );
+    const q = (document.getElementById('staffSearchInput')?.value || '').toLowerCase().trim();
+    const dept = (document.getElementById('staffDeptFilter')?.value || '').toLowerCase().trim();
+    if (!q && !dept) { renderStaffList(); return; }
+    const filtered = allStaff.filter(s => {
+      const matchQ = !q ||
+        (s.staffId || '').toLowerCase().includes(q) ||
+        (s.name || '').toLowerCase().includes(q) ||
+        (s.role || '').toLowerCase().includes(q) ||
+        (s.department || '').toLowerCase().includes(q) ||
+        (s.mobile || '').toLowerCase().includes(q) ||
+        (s.email || '').toLowerCase().includes(q);
+      const matchDept = !dept || (s.department || '').toLowerCase() === dept;
+      return matchQ && matchDept;
+    });
     renderStaffList(filtered);
   }
 
@@ -3793,11 +3856,24 @@
     document.getElementById('subCount').textContent = allSubmissions.length;
     
     allStaff = await loadStaff();
+    populateStaffDeptFilter();
     renderStaffList();
 
     await loadAddressesAdmin();
     await loadDashSyncStatus();
     renderStats();
+
+    // Live SSE + 30s background polling so multi-device submissions appear automatically
+    try {
+      const ev = new EventSource('/api/events');
+      ev.onmessage = (msg) => {
+        try {
+          const d = JSON.parse(msg.data);
+          if (d.type === 'data-changed') refreshData();
+        } catch (e) {}
+      };
+    } catch (e) {}
+    setInterval(() => { refreshData(); }, 30000);
 
     // Load admin notifications immediately
     await loadAdminNotifications();
