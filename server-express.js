@@ -1676,8 +1676,8 @@ app.post('/api/admin/pin', requireAdmin, (req, res) => {
   res.json({ success: true });
 });
 
-// Admin restore data endpoint (to sync localStorage data back to server after restart)
-app.post('/api/admin/restore-data', requireAdmin, (req, res) => {
+// Admin restore data endpoint (to sync localStorage data back to server & Google Sheets)
+app.post('/api/admin/restore-data', requireAdmin, async (req, res) => {
   const { type, data } = req.body;
   if (!type || !Array.isArray(data)) {
     return res.status(400).json({ success: false, error: 'Invalid restore payload.' });
@@ -1704,10 +1704,25 @@ app.post('/api/admin/restore-data', requireAdmin, (req, res) => {
       return res.status(400).json({ success: false, error: 'Unknown data type.' });
   }
 
-  // Restore the data to the JSON file
-  writeJson(filePath, data);
-  console.log(`[Admin] Restored ${data.length} records for ${type}`);
-  res.json({ success: true, count: data.length });
+  // Merge non-destructively with existing records
+  let finalData = data;
+  if (type === 'submissions') {
+    finalData = mergeById(data, readJson(submissionsFile, []), 'submissionId');
+  } else if (type === 'staff') {
+    finalData = mergeById(data, readJson(staffFile, []), 'staffId');
+  }
+
+  writeJson(filePath, finalData, { skipCloudSync: true });
+  scheduleDatabaseToExcel(100);
+  if ((type === 'submissions' || type === 'staff') && googleSheetsSync.isConfigured()) {
+    googleSheetsSync.pushToGoogleSheets(
+      readJson(submissionsFile, []),
+      readJson(staffFile, []),
+      readJson(addressesFile, [])
+    ).catch(() => {});
+  }
+  console.log(`[Admin] Restored ${finalData.length} records for ${type}`);
+  res.json({ success: true, count: finalData.length });
 });
 
 app.get('/api/submissions', async (req, res) => {

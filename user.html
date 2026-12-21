@@ -1256,9 +1256,6 @@
         
         // Instant visual confirmation
         showConfirmation(saved, isUpdate || resData.action === 'updated');
-        
-        // Asynchronous non-blocking cloud backup in background
-        setTimeout(() => pushDirectToGoogleSheet(saved), 200);
         return;
       } else if (!res.ok) {
         showToast(resData.error || 'Submission failed.', true);
@@ -1287,9 +1284,6 @@
       }
       saveStoredSubmissions(subs);
       showConfirmation(data, isUpdate);
-      
-      // Background push
-      setTimeout(() => pushDirectToGoogleSheet(data), 200);
     } finally {
       btnSubmitForm.disabled = false;
       btnSubmitForm.textContent = activeSubmissionId ? '💾 Update & Save Details' : 'Submit';
