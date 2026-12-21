@@ -1482,53 +1482,8 @@
   }
 
   async function pullAddressesDirectFromSheet() {
-    try {
-      const url = 'https://script.google.com/macros/s/AKfycbx_luyKLX-eXPnOibeVsWLxaZps0nC_K_FGEEFKKFEE8FhIt-YKaxmD29fgbYccXdcM/exec?action=pull&spreadsheetUrl=' + encodeURIComponent('https://docs.google.com/spreadsheets/d/1pqBKWRtoJJJX9JE5pgoEevwkthjicMLLnowEbFCPihY/edit');
-      const res = await fetch(url, { redirect: 'follow' });
-      if (!res.ok) return [];
-      const data = await res.json();
-      if (!data.success || !Array.isArray(data.addresses)) return [];
-      return data.addresses.map(row => {
-        let rawDateTime = row['Date & Time'] || row['dateTime'] || '';
-        let enteredBy = row['Entered By'] || row['enteredBy'] || '';
-        if (typeof rawDateTime === 'string' && rawDateTime.includes('| By:')) {
-          const parts = rawDateTime.split('| By:');
-          rawDateTime = parts[0].trim();
-          if (!enteredBy) enteredBy = parts.slice(1).join('| By:').trim();
-        }
-        return {
-          id: row['Address ID'] || row['id'] || '',
-          dateTime: rawDateTime,
-          enteredBy: enteredBy || 'Admin / Staff',
-          to: {
-            name: row['To: Recipient Name'] || '',
-            line1: row['To: Address Line 1'] || '',
-            line2: row['To: Address Line 2'] || '',
-            line3: row['To: Address Line 3'] || '',
-            city: row['To: City / District'] || '',
-            state: row['To: State'] || '',
-            pincode: String(row['To: Pincode'] || ''),
-            phone: String(row['To: Primary Phone'] || ''),
-            extraPhone: String(row['To: Extra Phone'] || ''),
-            country: row['To: Country'] || 'India'
-          },
-          from: {
-            name: row['From: Sender / Org Name'] || 'Indian Info Tech',
-            line1: row['From: Address Line 1'] || '101-C, KM Complex,',
-            line2: row['From: Address Line 2'] || 'Amma Unavagam Back Side,',
-            line3: row['From: Address Line 3'] || '',
-            city: row['From: City'] || 'Namakkal',
-            state: row['From: State'] || 'Tamilnadu',
-            pincode: String(row['From: Pincode'] || '637001'),
-            phone: String(row['From: Phone'] || '9003446612'),
-            extraPhone: String(row['From: Extra Phone'] || ''),
-            country: row['From: Country'] || 'India'
-          }
-        };
-      }).filter(a => a.id || (a.to && a.to.name)).reverse();
-    } catch (e) {
-      return [];
-    }
+    // Google Sheets access is routed securely through the Express backend (/api/addresses)
+    return [];
   }
 
   async function loadSavedHistory(forceRefresh = false) {

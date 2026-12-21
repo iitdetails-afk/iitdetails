@@ -902,21 +902,97 @@ app.post('/api/staff/reset-password', requireAdmin, (req, res) => {
   res.json({ success: true });
 });
 
-app.post('/api/staff/delete', requireAdmin, (req, res) => {
+app.post('/api/staff/delete', requireAdmin, async (req, res) => {
   const { staffId } = req.body;
   const staffList = readJson(staffFile, []);
   const target = staffList.find(s => s.staffId === staffId);
   const filtered = staffList.filter(s => s.staffId !== staffId);
-  writeJson(staffFile, filtered);
-  recordSubmissionHistory({
+  writeJson(staffFile, filtered, { skipCloudSync: true });
+  const hist = recordSubmissionHistory({
     recordType: 'Staff',
     referenceId: staffId,
     action: 'Deleted',
     summary: `Deleted staff record: ${target?.name || staffId}`,
-    syncStatus: 'Synced',
+    syncStatus: 'Pending',
     submittedBy: 'Admin'
   });
+  if (googleSheetsSync.isConfigured()) {
+    try {
+      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: true }).catch(() => ({}));
+      const resSync = await googleSheetsSync.pushToGoogleSheets(pulled.students || readJson(submissionsFile, []), filtered, pulled.addresses || readJson(addressesFile, []), { force: true });
+      updateHistorySyncStatus(hist?.id, resSync?.success ? 'Synced' : 'Failed');
+    } catch (e) {
+      updateHistorySyncStatus(hist?.id, 'Failed');
+    }
+  } else {
+    updateHistorySyncStatus(hist?.id, 'Synced');
+  }
   res.json({ success: true });
+});
+
+app.put('/api/staff/:id', requireAdmin, async (req, res) => {
+  const staffId = req.params.id;
+  const staffList = readJson(staffFile, []);
+  const idx = staffList.findIndex(s => s.staffId === staffId);
+  if (idx === -1) return res.status(404).json({ success: false, error: 'Staff member not found.' });
+  const existing = staffList[idx];
+  const updated = {
+    ...existing,
+    ...req.body,
+    staffId: existing.staffId,
+    updatedAt: new Date().toLocaleString()
+  };
+  staffList[idx] = updated;
+  writeJson(staffFile, staffList, { skipCloudSync: true });
+  const hist = recordSubmissionHistory({
+    recordType: 'Staff',
+    referenceId: staffId,
+    action: 'Updated',
+    summary: `${updated.name} · ${updated.role} · ${updated.department}`,
+    syncStatus: 'Pending',
+    submittedBy: 'Admin'
+  });
+  if (googleSheetsSync.isConfigured()) {
+    try {
+      const r = await googleSheetsSync.upsertStaff(updated);
+      updateHistorySyncStatus(hist?.id, r?.success ? 'Synced' : 'Failed');
+    } catch (e) {
+      updateHistorySyncStatus(hist?.id, 'Failed');
+    }
+  } else {
+    updateHistorySyncStatus(hist?.id, 'Synced');
+  }
+  const { passwordHash, salt, ...publicData } = updated;
+  res.json({ success: true, saved: publicData });
+});
+
+app.delete('/api/staff/:id', requireAdmin, async (req, res) => {
+  const staffId = req.params.id;
+  const staffList = readJson(staffFile, []);
+  const target = staffList.find(s => s.staffId === staffId);
+  if (!target) return res.status(404).json({ success: false, error: 'Staff member not found.' });
+  const filtered = staffList.filter(s => s.staffId !== staffId);
+  writeJson(staffFile, filtered, { skipCloudSync: true });
+  const hist = recordSubmissionHistory({
+    recordType: 'Staff',
+    referenceId: staffId,
+    action: 'Deleted',
+    summary: `Deleted staff record: ${target.name || staffId}`,
+    syncStatus: 'Pending',
+    submittedBy: 'Admin'
+  });
+  if (googleSheetsSync.isConfigured()) {
+    try {
+      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: true }).catch(() => ({}));
+      const resSync = await googleSheetsSync.pushToGoogleSheets(pulled.students || readJson(submissionsFile, []), filtered, pulled.addresses || readJson(addressesFile, []), { force: true });
+      updateHistorySyncStatus(hist?.id, resSync?.success ? 'Synced' : 'Failed');
+    } catch (e) {
+      updateHistorySyncStatus(hist?.id, 'Failed');
+    }
+  } else {
+    updateHistorySyncStatus(hist?.id, 'Synced');
+  }
+  res.json({ success: true, id: staffId });
 });
 
 // Admin login as staff (without password)
@@ -1384,6 +1460,56 @@ app.post('/api/admin/sync-now', requireAdmin, async (req, res) => {
   }
 });
 
+// Alias for submission-history
+app.get('/api/admin/submission-history', requireAdmin, (req, res) => {
+  const url = '/api/admin/history' + (req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '');
+  req.url = url;
+  app.handle(req, res);
+});
+
+// Centralized Admin Dashboard endpoint (pulls live from Google Sheets + local stores)
+app.get('/api/admin/dashboard', requireAdmin, async (req, res) => {
+  let students = readJson(submissionsFile, []);
+  let staff = readJson(staffFile, []);
+  let addresses = readJson(addressesFile, []);
+  const history = readJson(historyFile, []);
+
+  if (googleSheetsSync.isConfigured()) {
+    try {
+      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: req.query.refresh === 'true' || isVercel });
+      if (pulled.success) {
+        if (Array.isArray(pulled.students) && pulled.students.length > 0) students = mergeById(pulled.students, students, 'submissionId');
+        if (Array.isArray(pulled.staff) && pulled.staff.length > 0) staff = mergeById(pulled.staff, staff, 'staffId');
+        if (Array.isArray(pulled.addresses) && pulled.addresses.length > 0) addresses = mergeById(pulled.addresses, addresses, 'id');
+      }
+    } catch (e) {}
+  }
+
+  const publicStaff = staff.map(({ passwordHash, salt, ...rest }) => rest);
+  const syncState = getSyncState();
+  const pendingCount = history.filter(h => h.syncStatus === 'Pending' || h.syncStatus === 'Failed').length;
+
+  res.json({
+    success: true,
+    counts: {
+      students: students.length,
+      staff: publicStaff.length,
+      addresses: addresses.length,
+      history: history.length
+    },
+    syncStatus: {
+      status: pendingCount > 0 && syncState.status === 'Synced' ? 'Pending' : syncState.status,
+      lastSyncAt: syncState.lastSyncAt,
+      lastError: syncState.lastError,
+      pendingCount
+    },
+    students,
+    staff: publicStaff,
+    addresses,
+    recentSubmissions: history.slice(-10).reverse()
+  });
+});
+
 // Admin notifications list
 app.get('/api/admin/notifications', requireAdmin, (req, res) => {
   const list = readJson(notificationsFile, []);
@@ -1523,6 +1649,118 @@ app.get('/api/submissions', async (req, res) => {
   }
 
   res.json(submissions);
+});
+
+// ── RESTful Student Endpoints (/api/students) ─────────────────────────
+app.get('/api/students', async (req, res) => {
+  const { q = '', department = '', year = '', refresh = '', blocking = '' } = req.query;
+  let submissions = readJson(submissionsFile, []);
+  if ((blocking === 'true' || isVercel || refresh === 'true' || submissions.length === 0 || googleSheetsSync.shouldRefresh()) && googleSheetsSync.isConfigured()) {
+    try {
+      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: blocking === 'true' || refresh === 'true' || isVercel });
+      if (pulled.success && Array.isArray(pulled.students) && pulled.students.length > 0) {
+        submissions = mergeById(pulled.students, submissions, 'submissionId');
+        try { fs.writeFileSync(submissionsFile, JSON.stringify(submissions, null, 2), 'utf8'); } catch (e) {}
+      }
+    } catch (e) {}
+  }
+  let filtered = submissions;
+  if (department) {
+    const ld = department.toLowerCase();
+    filtered = filtered.filter(s => (s.yearDept || '').toLowerCase().includes(ld) || (s.title || '').toLowerCase().includes(ld));
+  }
+  if (year) {
+    const ly = year.toLowerCase();
+    filtered = filtered.filter(s => (s.yearDept || '').toLowerCase().includes(ly));
+  }
+  if (q && q.trim()) {
+    const lq = q.trim().toLowerCase();
+    filtered = filtered.filter(s =>
+      (s.submissionId || '').toLowerCase().includes(lq) ||
+      (s.name || '').toLowerCase().includes(lq) ||
+      (s.email || '').toLowerCase().includes(lq) ||
+      (s.mobile1 || '').toLowerCase().includes(lq) ||
+      (s.yearDept || '').toLowerCase().includes(lq) ||
+      (s.title || '').toLowerCase().includes(lq)
+    );
+  }
+  res.json({ success: true, total: filtered.length, students: filtered });
+});
+
+app.post('/api/students', (req, res) => {
+  req.url = '/api/submit';
+  return app.handle(req, res);
+});
+
+app.put('/api/students/:id', async (req, res) => {
+  const id = req.params.id;
+  let submissions = readJson(submissionsFile, []);
+  let idx = submissions.findIndex(s => s.submissionId === id);
+  if (idx === -1 && googleSheetsSync.isConfigured()) {
+    try {
+      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: true });
+      if (pulled.success && Array.isArray(pulled.students)) {
+        submissions = mergeById(pulled.students, submissions, 'submissionId');
+        idx = submissions.findIndex(s => s.submissionId === id);
+      }
+    } catch (e) {}
+  }
+  if (idx === -1) return res.status(404).json({ success: false, error: 'Student record not found.' });
+
+  const updated = { ...submissions[idx], ...req.body, submissionId: submissions[idx].submissionId, updatedAt: new Date().toISOString() };
+  submissions[idx] = updated;
+  writeJson(submissionsFile, submissions, { skipCloudSync: true });
+  scheduleDatabaseToExcel(100);
+  const hist = recordSubmissionHistory({
+    recordType: 'Student',
+    referenceId: updated.submissionId,
+    action: 'Updated',
+    summary: `${updated.name || 'Unnamed'} · ${updated.title || ''} · ${updated.mobile1 || ''}`,
+    syncStatus: 'Pending',
+    submittedBy: req.body.submittedBy || 'Admin'
+  });
+  if (googleSheetsSync.isConfigured()) {
+    try {
+      const r = await googleSheetsSync.upsertStudent(updated);
+      updateHistorySyncStatus(hist?.id, r?.success ? 'Synced' : 'Failed');
+    } catch (e) {
+      updateHistorySyncStatus(hist?.id, 'Failed');
+    }
+  } else {
+    updateHistorySyncStatus(hist?.id, 'Synced');
+  }
+  res.json({ success: true, saved: updated });
+});
+
+app.delete('/api/students/:id', requireAdmin, async (req, res) => {
+  const id = req.params.id;
+  const submissions = readJson(submissionsFile, []);
+  const target = submissions.find(s => s.submissionId === id);
+  const filtered = submissions.filter(s => s.submissionId !== id);
+  if (filtered.length === submissions.length) {
+    return res.status(404).json({ success: false, error: 'Student record not found.' });
+  }
+  writeJson(submissionsFile, filtered, { skipCloudSync: true });
+  scheduleDatabaseToExcel(100);
+  const hist = recordSubmissionHistory({
+    recordType: 'Student',
+    referenceId: id,
+    action: 'Deleted',
+    summary: `Deleted student record: ${target?.name || id}`,
+    syncStatus: 'Pending',
+    submittedBy: 'Admin'
+  });
+  if (googleSheetsSync.isConfigured()) {
+    try {
+      const r = await googleSheetsSync.deleteStudent(id);
+      updateHistorySyncStatus(hist?.id, r?.success ? 'Synced' : 'Failed');
+    } catch (e) {
+      updateHistorySyncStatus(hist?.id, 'Failed');
+    }
+  } else {
+    updateHistorySyncStatus(hist?.id, 'Synced');
+  }
+  res.json({ success: true, id });
 });
 
 app.get('/api/pages', (req, res) => {

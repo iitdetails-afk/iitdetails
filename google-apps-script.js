@@ -111,6 +111,11 @@ var ADDRESS_HEADERS = [
   'From: Phone', 'From: Extra Phone', 'From: Country'
 ];
 
+var HISTORY_HEADERS = [
+  'History ID', 'Record ID', 'Record Type', 'Operation', 'Date', 'Time',
+  'Summary', 'Previous Values', 'Updated Values', 'Submitted By'
+];
+
 function doGet(e) {
   try {
     e = e || { parameter: {} };
@@ -120,6 +125,18 @@ function doGet(e) {
     var action = (e.parameter && e.parameter.action) ? e.parameter.action : 'status';
     if (action === 'pull' || action === 'read') {
       return jsonResponse(readAllSheetsData(ss));
+    }
+    if (action === 'students' || action === 'users') {
+      return jsonResponse({ success: true, students: findAndReadSheet(ss, ['User Details', 'Students', 'Users']) });
+    }
+    if (action === 'staff') {
+      return jsonResponse({ success: true, staff: findAndReadSheet(ss, ['Staff Details', 'Staff']) });
+    }
+    if (action === 'addresses') {
+      return jsonResponse({ success: true, addresses: findAndReadSheet(ss, ['Address Details', 'Addresses', 'Address']) });
+    }
+    if (action === 'history') {
+      return jsonResponse({ success: true, history: findAndReadSheet(ss, ['Submission History', 'History']) });
     }
 
     return jsonResponse({
@@ -136,7 +153,9 @@ function doGet(e) {
 }
 
 function doPost(e) {
+  var lock = LockService.getScriptLock();
   try {
+    lock.waitLock(15000);
     if (!e || !e.postData || !e.postData.contents) {
       return jsonResponse({ success: false, error: 'No payload received' });
     }
@@ -225,6 +244,7 @@ function doPost(e) {
       var subId = payload.submissionId || payload.id;
       if (!subId) return jsonResponse({ success: false, error: 'No submissionId provided for deletion' });
       var delRes = deleteRecordFromSheet(ss, 'User Details', ['Students', 'Student Details', 'Users'], 'User / Submission ID', subId);
+      appendHistoryRow(ss, subId, 'Student', 'Deleted', 'Deleted student ' + subId, '', '', payload.submittedBy || 'Admin');
       return jsonResponse({
         success: true,
         deleted: delRes.deleted,
@@ -232,6 +252,52 @@ function doPost(e) {
         spreadsheetName: ss.getName(),
         spreadsheetUrl: ss.getUrl()
       });
+    }
+
+    // ── Delete Single Staff ───────────────────────────────────────────
+    if (action === 'delete_staff') {
+      var staffId = payload.staffId || payload.id;
+      if (!staffId) return jsonResponse({ success: false, error: 'No staffId provided for deletion' });
+      var delStaffRes = deleteRecordFromSheet(ss, 'Staff Details', ['Staff'], 'Staff ID', staffId);
+      appendHistoryRow(ss, staffId, 'Staff', 'Deleted', 'Deleted staff ' + staffId, '', '', payload.submittedBy || 'Admin');
+      return jsonResponse({
+        success: true,
+        deleted: delStaffRes.deleted,
+        message: delStaffRes.deleted ? 'Staff removed from Google Sheet' : 'Staff not found in Google Sheet',
+        spreadsheetName: ss.getName(),
+        spreadsheetUrl: ss.getUrl()
+      });
+    }
+
+    // ── Delete Single Address ─────────────────────────────────────────
+    if (action === 'delete_address') {
+      var addrId = payload.id || payload.addressId;
+      if (!addrId) return jsonResponse({ success: false, error: 'No address id provided for deletion' });
+      var delAddrRes = deleteRecordFromSheet(ss, 'Address Details', ['Addresses', 'Address'], 'Address ID', addrId);
+      appendHistoryRow(ss, addrId, 'Address', 'Deleted', 'Deleted address ' + addrId, '', '', payload.submittedBy || 'Admin');
+      return jsonResponse({
+        success: true,
+        deleted: delAddrRes.deleted,
+        message: delAddrRes.deleted ? 'Address removed from Google Sheet' : 'Address not found in Google Sheet',
+        spreadsheetName: ss.getName(),
+        spreadsheetUrl: ss.getUrl()
+      });
+    }
+
+    // ── Record Immutable History Entry ────────────────────────────────
+    if (action === 'record_history') {
+      var h = payload.history || payload;
+      appendHistoryRow(
+        ss,
+        h.referenceId || h.recordId || '',
+        h.recordType || 'System',
+        h.action || h.operation || 'Created',
+        h.summary || '',
+        h.previousValues || '',
+        h.updatedValues || '',
+        h.submittedBy || 'Admin'
+      );
+      return jsonResponse({ success: true, message: 'History entry recorded' });
     }
 
     // ── Full Sync (All 3 Sheets) ──────────────────────────────────────
@@ -277,6 +343,8 @@ function doPost(e) {
 
   } catch (error) {
     return jsonResponse({ success: false, error: error.toString() });
+  } finally {
+    try { lock.releaseLock(); } catch (e) {}
   }
 }
 
@@ -502,6 +570,28 @@ function cleanSheet1(ss) {
   } catch(err) {}
 }
 
+function appendHistoryRow(ss, recordId, recordType, operation, summary, prevVals, updatedVals, submittedBy) {
+  try {
+    var sheet = getOrCreateStyledSheet(ss, 'Submission History', ['History'], HISTORY_HEADERS, '#0f172a');
+    var now = new Date();
+    var histId = 'HIST-' + Utilities.getUuid().slice(0, 8).toUpperCase();
+    var dateStr = Utilities.formatDate(now, Session.getScriptTimeZone() || 'Asia/Kolkata', 'yyyy-MM-dd');
+    var timeStr = Utilities.formatDate(now, Session.getScriptTimeZone() || 'Asia/Kolkata', 'HH:mm:ss');
+    sheet.appendRow([
+      histId,
+      String(recordId || ''),
+      String(recordType || ''),
+      String(operation || ''),
+      dateStr,
+      timeStr,
+      String(summary || ''),
+      prevVals ? (typeof prevVals === 'string' ? prevVals : JSON.stringify(prevVals)) : '',
+      updatedVals ? (typeof updatedVals === 'string' ? updatedVals : JSON.stringify(updatedVals)) : '',
+      String(submittedBy || 'Admin')
+    ]);
+  } catch (e) {}
+}
+
 function readAllSheetsData(ss) {
   return {
     success: true,
@@ -509,6 +599,7 @@ function readAllSheetsData(ss) {
     students: findAndReadSheet(ss, ['User Details', 'Students', 'Users']),
     staff: findAndReadSheet(ss, ['Staff Details', 'Staff']),
     addresses: findAndReadSheet(ss, ['Address Details', 'Addresses', 'Address']),
+    history: findAndReadSheet(ss, ['Submission History', 'History']),
     spreadsheetName: ss.getName(),
     spreadsheetUrl: ss.getUrl(),
     pulledAt: new Date().toISOString()

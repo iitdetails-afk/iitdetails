@@ -994,11 +994,11 @@
                 <span>Google Apps Script Web App URL (Permanent Master)</span>
                 <span style="color: var(--green); font-weight: 600; text-transform: none;">⚡ Auto-Connected on All Systems</span>
               </label>
-              <input type="url" id="gSheetWebAppUrl" value="https://script.google.com/macros/s/AKfycbx_luyKLX-eXPnOibeVsWLxaZps0nC_K_FGEEFKKFEE8FhIt-YKaxmD29fgbYccXdcM/exec" placeholder="https://script.google.com/macros/s/.../exec" style="width: 100%; padding: 10px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 12px; color: var(--text); font-family: monospace; outline: none;">
+              <input type="url" id="gSheetWebAppUrl" value="" placeholder="Loaded securely from backend..." style="width: 100%; padding: 10px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 12px; color: var(--text); font-family: monospace; outline: none;">
             </div>
             <div class="field" style="margin-bottom: 0;">
               <label style="margin-bottom: 6px;">Google Spreadsheet URL in Google Drive (Permanent Master)</label>
-              <input type="url" id="gSheetSpreadsheetUrl" value="https://docs.google.com/spreadsheets/d/1pqBKWRtoJJJX9JE5pgoEevwkthjicMLLnowEbFCPihY/edit" placeholder="https://docs.google.com/spreadsheets/d/.../edit" style="width: 100%; padding: 10px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 12px; color: var(--text); outline: none;">
+              <input type="url" id="gSheetSpreadsheetUrl" value="" placeholder="Loaded securely from backend..." style="width: 100%; padding: 10px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 12px; color: var(--text); outline: none;">
             </div>
           </div>
 
@@ -2105,22 +2105,9 @@
     }
   }
 
-  let _directSheetPullPromise = null;
   async function pullGoogleSheetsDirectAdmin() {
-    if (_directSheetPullPromise) return _directSheetPullPromise;
-    _directSheetPullPromise = (async () => {
-      try {
-        const url = 'https://script.google.com/macros/s/AKfycbx_luyKLX-eXPnOibeVsWLxaZps0nC_K_FGEEFKKFEE8FhIt-YKaxmD29fgbYccXdcM/exec?action=pull&spreadsheetUrl=' + encodeURIComponent('https://docs.google.com/spreadsheets/d/1pqBKWRtoJJJX9JE5pgoEevwkthjicMLLnowEbFCPihY/edit');
-        const res = await fetch(url, { redirect: 'follow' });
-        if (!res.ok) return null;
-        return await res.json();
-      } catch (e) {
-        return null;
-      } finally {
-        setTimeout(() => { _directSheetPullPromise = null; }, 5000);
-      }
-    })();
-    return _directSheetPullPromise;
+    // All Google Sheets access is routed securely through the Express backend (/api/admin/dashboard, /api/submissions, /api/staff, /api/addresses)
+    return null;
   }
 
   async function loadSubmissions() {
