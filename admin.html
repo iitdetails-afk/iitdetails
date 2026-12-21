@@ -926,7 +926,7 @@
             </div>
             <div class="search-bar" style="flex:1; max-width:360px;">
               <span>🔍</span>
-              <input type="text" id="searchInput" placeholder="Search by ID, name, dept, mobile, email…" oninput="filterSubmissions()">
+              <input type="text" id="searchInput" placeholder="Search by ID, name, dept, mobile, email…" oninput="debouncedFilterSubmissions()">
             </div>
             <select id="subDeptFilter" onchange="filterSubmissions()" style="padding:8px 12px; background:var(--surface2); border:1px solid var(--border); border-radius:var(--radius-sm); color:var(--text); font-size:12px; outline:none;">
               <option value="">All Departments / Batches</option>
@@ -1187,7 +1187,7 @@
             <div class="table-title">Address Records <span class="table-count" id="adminAddrCount">0</span></div>
             <div class="search-bar" style="flex:1; max-width:320px;">
               <span>🔍</span>
-              <input type="text" id="addrSearchInput" placeholder="Search name, address, phone, city…" oninput="renderAdminAddresses()">
+              <input type="text" id="addrSearchInput" placeholder="Search name, address, phone, city…" oninput="debouncedRenderAddresses()">
             </div>
             <select id="addrLocationFilter" onchange="renderAdminAddresses()" style="padding:8px 12px; background:var(--surface2); border:1px solid var(--border); border-radius:var(--radius-sm); color:var(--text); font-size:12px; outline:none;">
               <option value="">All Locations</option>
@@ -1230,7 +1230,7 @@
           <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
             <div class="search-bar" style="min-width:220px;">
               <span>🔍</span>
-              <input type="text" id="histSearchInput" placeholder="Search ID, summary, user…" oninput="loadAdminHistory(1)">
+              <input type="text" id="histSearchInput" placeholder="Search ID, summary, user…" oninput="debouncedLoadHistory()">
             </div>
             <select id="histTypeFilter" onchange="loadAdminHistory(1)" style="padding:8px 10px; background:var(--surface2); border:1px solid var(--border); border-radius:var(--radius-sm); color:var(--text); font-size:12px; outline:none;">
               <option value="All">All Types</option>
@@ -1323,7 +1323,7 @@
             </div>
             <div class="search-bar" style="flex:1; max-width:360px;">
               <span>🔍</span>
-              <input type="text" id="staffSearchInput" placeholder="Search by name, ID, role, mobile, email..." oninput="filterStaff()">
+              <input type="text" id="staffSearchInput" placeholder="Search by name, ID, role, mobile, email..." oninput="debouncedFilterStaff()">
             </div>
             <select id="staffDeptFilter" onchange="filterStaff()" style="padding:8px 12px; background:var(--surface2); border:1px solid var(--border); border-radius:var(--radius-sm); color:var(--text); font-size:12px; outline:none;">
               <option value="">All Departments</option>
@@ -3846,22 +3846,60 @@
     showToast('Report CSV exported!', 'success');
   }
 
-  // ── Init ──
-  async function initApp() {
-    allSubmissions = await loadSubmissions();
-    populateSubDeptFilter();
-    renderRecent();
-    renderSubmissions();
-    document.getElementById('countBadge').textContent = allSubmissions.length;
-    document.getElementById('subCount').textContent = allSubmissions.length;
-    
-    allStaff = await loadStaff();
-    populateStaffDeptFilter();
-    renderStaffList();
+  function debounce(fn, delay = 180) {
+    let t = null;
+    return function (...args) {
+      if (t) clearTimeout(t);
+      t = setTimeout(() => fn.apply(this, args), delay);
+    };
+  }
+  const debouncedFilterSubmissions = debounce(() => filterSubmissions(), 180);
+  const debouncedFilterStaff = debounce(() => filterStaff(), 180);
+  const debouncedRenderAddresses = debounce(() => renderAdminAddresses(), 180);
+  const debouncedLoadHistory = debounce(() => loadAdminHistory(1), 220);
 
-    await loadAddressesAdmin();
+  // ── Init (Single-Call Fast Dashboard Bootstrap) ──
+  async function initApp() {
+    const tk = localStorage.getItem('iitAdminToken') || '';
+    let fastLoaded = false;
+    try {
+      const dashRes = await fetch('/api/admin/dashboard', { headers: { Authorization: 'Bearer ' + tk } });
+      if (dashRes.ok) {
+        const dash = await dashRes.json();
+        if (dash.success) {
+          allSubmissions = dash.students || [];
+          allStaff = dash.staff || [];
+          allAddresses = dash.addresses || [];
+          historyTotalCount = dash.counts?.history || 0;
+          populateSubDeptFilter();
+          populateStaffDeptFilter();
+          renderRecent();
+          renderSubmissions();
+          renderStaffList();
+          renderAdminAddresses();
+          renderStats();
+          document.getElementById('countBadge').textContent = allSubmissions.length;
+          document.getElementById('subCount').textContent = allSubmissions.length;
+          fastLoaded = true;
+        }
+      }
+    } catch (e) {}
+
+    if (!fastLoaded) {
+      allSubmissions = await loadSubmissions();
+      populateSubDeptFilter();
+      renderRecent();
+      renderSubmissions();
+      document.getElementById('countBadge').textContent = allSubmissions.length;
+      document.getElementById('subCount').textContent = allSubmissions.length;
+      allStaff = await loadStaff();
+      populateStaffDeptFilter();
+      renderStaffList();
+      await loadAddressesAdmin();
+      renderStats();
+    }
+
     await loadDashSyncStatus();
-    renderStats();
 
     // Live SSE + 30s background polling so multi-device submissions appear automatically
     try {

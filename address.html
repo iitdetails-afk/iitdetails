@@ -958,7 +958,7 @@
       <div class="history-controls">
         <div class="search-input-wrap">
           <span class="search-icon">🔍</span>
-          <input type="text" id="tableSearch" placeholder="Search name, phone, city, entered by..." oninput="renderHistoryTable()">
+          <input type="text" id="tableSearch" placeholder="Search name, phone, city, entered by..." oninput="debouncedRenderHistoryTable()">
         </div>
 
         <button class="btn-export" onclick="refreshCloudHistory()" title="Refresh permanent history from Google Sheets">🔄 Refresh</button>
@@ -1074,6 +1074,15 @@
   let editingRecordId = null;
   let currentPrintRecord = null;
   let isSubmitting = false;
+
+  function debounce(fn, delay = 180) {
+    let t = null;
+    return function (...args) {
+      if (t) clearTimeout(t);
+      t = setTimeout(() => fn.apply(this, args), delay);
+    };
+  }
+  const debouncedRenderHistoryTable = debounce(() => renderHistoryTable(), 180);
 
   document.addEventListener('DOMContentLoaded', () => {
     // Auto-fill Entered By from logged-in Staff/Admin session or saved preference

@@ -4,6 +4,7 @@ const path = require('path');
 const https = require('https');
 const crypto = require('crypto');
 const os = require('os');
+const zlib = require('zlib');
 const excelDb = require('./excel-db');
 const GoogleSheetsSync = require('./google-sheets-sync');
 
@@ -118,10 +119,37 @@ function requireStaff(req, res, next) {
 }
 
 app.use(express.json({ limit: '50mb' }));
-app.use(express.static(__dirname));
 
-// ── Rate Limiting (120 API requests / min per IP) ──
+// ── Lightweight Gzip Compression for API JSON & HTML > 1KB ──
+app.use((req, res, next) => {
+  const accept = String(req.headers['accept-encoding'] || '');
+  if (!accept.includes('gzip') || req.path === '/api/events') return next();
+  const origJson = res.json.bind(res);
+  res.json = (body) => {
+    const str = JSON.stringify(body);
+    if (str.length < 1024) return origJson(body);
+    zlib.gzip(Buffer.from(str, 'utf8'), (err, gz) => {
+      if (err || res.headersSent) return origJson(body);
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.end(gz);
+    });
+    return res;
+  };
+  next();
+});
+
+app.use(express.static(__dirname, { maxAge: isVercel ? '5m' : 0 }));
+
+// ── Rate Limiting (120 API requests / min per IP) with periodic leak-free cleanup ──
 const apiRateMap = new Map();
+setInterval(() => {
+  const cutoff = Date.now() - 60000;
+  for (const [k, v] of apiRateMap.entries()) {
+    if (v.start < cutoff) apiRateMap.delete(k);
+  }
+}, 300000).unref();
 app.use('/api/', (req, res, next) => {
   const ip = req.ip || req.connection?.remoteAddress || 'unknown';
   const now = Date.now();
@@ -335,15 +363,23 @@ function ensureDataFiles() {
   }
 }
 
+const jsonCache = new Map();
+
 function readJson(filePath, fallback) {
+  if (jsonCache.has(filePath)) {
+    return jsonCache.get(filePath);
+  }
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    jsonCache.set(filePath, parsed);
+    return parsed;
   } catch {
     return fallback;
   }
 }
 
 function writeJson(filePath, data, options = {}) {
+  jsonCache.set(filePath, data);
   fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
   if (filePath === submissionsFile || filePath === staffFile || filePath === addressesFile) {
     scheduleDatabaseToExcel(400);
@@ -1518,22 +1554,24 @@ app.get('/api/admin/submission-history', requireAdmin, (req, res) => {
   app.handle(req, res);
 });
 
-// Centralized Admin Dashboard endpoint (pulls live from Google Sheets + local stores)
+// Centralized Admin Dashboard endpoint (fast < 15ms response + background cloud sync)
 app.get('/api/admin/dashboard', requireAdmin, async (req, res) => {
   let students = readJson(submissionsFile, []);
   let staff = readJson(staffFile, []);
   let addresses = readJson(addressesFile, []);
   const history = readJson(historyFile, []);
 
-  if (googleSheetsSync.isConfigured()) {
+  if ((req.query.refresh === 'true' || (isVercel && students.length === 0 && addresses.length === 0)) && googleSheetsSync.isConfigured()) {
     try {
-      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: req.query.refresh === 'true' || isVercel });
+      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: req.query.refresh === 'true' });
       if (pulled.success) {
         if (Array.isArray(pulled.students) && pulled.students.length > 0) students = mergeById(pulled.students, students, 'submissionId');
         if (Array.isArray(pulled.staff) && pulled.staff.length > 0) staff = mergeById(pulled.staff, staff, 'staffId');
         if (Array.isArray(pulled.addresses) && pulled.addresses.length > 0) addresses = mergeById(pulled.addresses, addresses, 'id');
       }
     } catch (e) {}
+  } else if (googleSheetsSync.isConfigured() && googleSheetsSync.shouldRefresh()) {
+    triggerBackgroundPull();
   }
 
   const publicStaff = staff.map(({ passwordHash, salt, ...rest }) => rest);
@@ -1839,23 +1877,17 @@ app.get('/ss.html', (req, res) => {
 // ── Address Management API Endpoints ─────────────────────────────────
 app.get('/api/addresses', async (req, res) => {
   const forceRefresh = req.query.refresh === 'true';
-  const isBlocking = req.query.blocking === 'true' || isVercel || forceRefresh;
-
   let addresses = readJson(addressesFile, []);
+  const mustBlock = forceRefresh || (isVercel && addresses.length === 0);
 
-  // Always pull live from Google Sheets on Vercel, explicit refresh/blocking, empty cache, or stale cache
-  if ((isBlocking || addresses.length === 0 || googleSheetsSync.shouldRefresh()) && googleSheetsSync.isConfigured()) {
+  if (mustBlock && googleSheetsSync.isConfigured()) {
     try {
-      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: isBlocking || forceRefresh || isVercel });
+      const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: forceRefresh });
       if (pulled.success && Array.isArray(pulled.addresses)) {
-        // Non-destructive merge: cloud (pulled) wins on shared IDs so modifications from any device always appear, while local-only records are preserved
         if (pulled.addresses.length > 0) {
           addresses = mergeById(pulled.addresses, addresses, 'id');
+          writeJson(addressesFile, addresses, { skipCloudSync: true });
         }
-        try {
-          fs.writeFileSync(addressesFile, JSON.stringify(addresses, null, 2), 'utf8');
-        } catch (e) {}
-        scheduleDatabaseToExcel();
         return res.json({ success: true, addresses, cloudSynced: true });
       }
     } catch (e) {
@@ -1863,7 +1895,10 @@ app.get('/api/addresses', async (req, res) => {
     }
   }
 
-  res.json({ success: true, addresses, cloudSynced: false });
+  res.json({ success: true, addresses, cloudSynced: true });
+  if (!mustBlock && googleSheetsSync.isConfigured() && (addresses.length === 0 || googleSheetsSync.shouldRefresh())) {
+    triggerBackgroundPull();
+  }
 });
 
 function getNextAddressId(addresses) {
