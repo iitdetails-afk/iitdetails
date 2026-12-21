@@ -20,6 +20,8 @@ const leavesFile = path.join(dataDir, 'leaves.json');
 const tasksFile = path.join(dataDir, 'tasks.json');
 const notificationsFile = path.join(dataDir, 'notifications.json');
 const addressesFile = path.join(dataDir, 'addresses.json');
+const historyFile = path.join(dataDir, 'submission_history.json');
+const syncStateFile = path.join(dataDir, 'sync_state.json');
 const excelDatabaseFile = path.join(dataDir, 'database.xlsx');
 const excelDatabasePublicFile = path.join(__dirname, 'database.xlsx');
 const googleSheetsConfigFile = path.join(dataDir, 'google_sheets_config.json');
@@ -31,7 +33,7 @@ if (!fs.existsSync(dataDir)) {
   try { fs.mkdirSync(dataDir, { recursive: true }); } catch (e) {}
 }
 if (dataDir !== projectDataDir && fs.existsSync(projectDataDir)) {
-  ['google_sheets_config.json', 'database.xlsx', 'admin_config.json', 'submissions.json', 'staff.json', 'addresses.json'].forEach(f => {
+  ['google_sheets_config.json', 'database.xlsx', 'admin_config.json', 'submissions.json', 'staff.json', 'addresses.json', 'submission_history.json'].forEach(f => {
     const src = path.join(projectDataDir, f);
     const dest = path.join(dataDir, f);
     if (fs.existsSync(src) && !fs.existsSync(dest)) {
@@ -264,6 +266,8 @@ function ensureDataFiles() {
   if (!fs.existsSync(tasksFile)) fs.writeFileSync(tasksFile, '[]', 'utf8');
   if (!fs.existsSync(notificationsFile)) fs.writeFileSync(notificationsFile, '[]', 'utf8');
   if (!fs.existsSync(addressesFile)) fs.writeFileSync(addressesFile, '[]', 'utf8');
+  if (!fs.existsSync(historyFile)) fs.writeFileSync(historyFile, '[]', 'utf8');
+  if (!fs.existsSync(syncStateFile)) fs.writeFileSync(syncStateFile, JSON.stringify({ status: 'Synced', lastSyncAt: null, lastError: null }, null, 2), 'utf8');
 
   // Check if permanent Excel database exists to restore empty files
   const excelTarget = fs.existsSync(excelDatabaseFile) ? excelDatabaseFile : (fs.existsSync(excelDatabasePublicFile) ? excelDatabasePublicFile : null);
@@ -314,6 +318,60 @@ function writeJson(filePath, data, options = {}) {
       }
     }
   }
+}
+
+function getSyncState() {
+  return readJson(syncStateFile, { status: 'Synced', lastSyncAt: null, lastError: null });
+}
+
+function updateSyncState(patch) {
+  try {
+    const next = { ...getSyncState(), ...patch };
+    fs.writeFileSync(syncStateFile, JSON.stringify(next, null, 2), 'utf8');
+    return next;
+  } catch (e) {
+    return getSyncState();
+  }
+}
+
+function recordSubmissionHistory({ recordType, referenceId, action, summary, syncStatus = 'Pending', submittedBy = 'System' }) {
+  try {
+    const list = readJson(historyFile, []);
+    const now = new Date();
+    const idNum = list.length + 1;
+    const entry = {
+      id: `HIST-${String(idNum).padStart(4, '0')}`,
+      recordType: recordType || 'System',
+      referenceId: referenceId || '',
+      action: action || 'Created',
+      summary: summary || '',
+      submissionDate: now.toISOString().slice(0, 10),
+      submissionTime: now.toTimeString().slice(0, 8),
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+      syncStatus,
+      submittedBy: submittedBy || 'Admin / User'
+    };
+    list.push(entry);
+    fs.writeFileSync(historyFile, JSON.stringify(list, null, 2), 'utf8');
+    return entry;
+  } catch (e) {
+    console.warn('[History] Could not record submission history:', e.message);
+    return null;
+  }
+}
+
+function updateHistorySyncStatus(historyId, syncStatus) {
+  if (!historyId) return;
+  try {
+    const list = readJson(historyFile, []);
+    const idx = list.findIndex(h => h.id === historyId);
+    if (idx !== -1) {
+      list[idx].syncStatus = syncStatus;
+      list[idx].updatedAt = new Date().toISOString();
+      fs.writeFileSync(historyFile, JSON.stringify(list, null, 2), 'utf8');
+    }
+  } catch (e) {}
 }
 
 function sendIfFileExists(res, fileName) {
@@ -477,7 +535,15 @@ app.post('/api/submit', async (req, res) => {
   // 2. Schedule Excel Database sync in background (non-blocking, instant response)
   scheduleDatabaseToExcel(100);
 
-  // 3. Notify admin in history
+  // 3. Notify admin & record immutable submission history
+  const histEntry = recordSubmissionHistory({
+    recordType: 'Student',
+    referenceId: savedRecord.submissionId,
+    action: actionTaken === 'updated' ? 'Updated' : 'Created',
+    summary: `${savedRecord.name || 'Unnamed'} · ${savedRecord.title || 'Course N/A'} · ${savedRecord.mobile1 || 'No Phone'}`,
+    syncStatus: 'Pending',
+    submittedBy: payload.submittedBy || savedRecord.name || 'Student / User'
+  });
   try {
     const notifications = readJson(notificationsFile, []);
     notifications.push({
@@ -496,8 +562,13 @@ app.post('/api/submit', async (req, res) => {
   // 4. On Vercel serverless, await Google Sheets push before responding so lambda doesn't kill it
   if (isVercel && googleSheetsSync.isConfigured()) {
     try {
-      await googleSheetsSync.upsertStudent(savedRecord);
+      const sRes = await googleSheetsSync.upsertStudent(savedRecord);
+      const ok = !!(sRes && sRes.success);
+      updateHistorySyncStatus(histEntry?.id, ok ? 'Synced' : 'Failed');
+      updateSyncState({ status: ok ? 'Synced' : 'Failed', lastSyncAt: ok ? new Date().toISOString() : getSyncState().lastSyncAt, lastError: ok ? null : (sRes?.error || 'Sync failed') });
     } catch (e) {
+      updateHistorySyncStatus(histEntry?.id, 'Failed');
+      updateSyncState({ status: 'Failed', lastError: e.message });
       console.warn('[GoogleSheets] Student upsert warning:', e.message);
     }
     return res.json({ success: true, saved: savedRecord, liveSynced: true, action: actionTaken });
@@ -509,31 +580,53 @@ app.post('/api/submit', async (req, res) => {
   if (googleSheetsSync.isConfigured()) {
     setImmediate(async () => {
       try {
-        await googleSheetsSync.upsertStudent(savedRecord);
+        const sRes = await googleSheetsSync.upsertStudent(savedRecord);
+        const ok = !!(sRes && sRes.success);
+        updateHistorySyncStatus(histEntry?.id, ok ? 'Synced' : 'Failed');
+        updateSyncState({ status: ok ? 'Synced' : 'Failed', lastSyncAt: ok ? new Date().toISOString() : getSyncState().lastSyncAt, lastError: ok ? null : (sRes?.error || 'Sync failed') });
         console.log(`[GoogleSheets AutoPush] Successfully pushed student (${savedRecord.submissionId} - ${savedRecord.name}) to live Google Sheet.`);
       } catch (e) {
+        updateHistorySyncStatus(histEntry?.id, 'Failed');
+        updateSyncState({ status: 'Failed', lastError: e.message });
         console.warn('[GoogleSheets AutoPush] Direct upsert warning:', e.message);
       }
     });
+  } else {
+    updateHistorySyncStatus(histEntry?.id, 'Synced');
   }
 });
 
 app.post('/api/delete', requireAdmin, async (req, res) => {
   const { submissionId } = req.body;
   const submissions = readJson(submissionsFile, []);
+  const target = submissions.find(s => s.submissionId === submissionId);
   const filtered = submissions.filter(s => s.submissionId !== submissionId);
   writeJson(submissionsFile, filtered, { skipCloudSync: true });
+
+  const histEntry = recordSubmissionHistory({
+    recordType: 'Student',
+    referenceId: submissionId,
+    action: 'Deleted',
+    summary: `Deleted student record: ${target?.name || submissionId}`,
+    syncStatus: 'Pending',
+    submittedBy: 'Admin'
+  });
 
   if (googleSheetsSync.isConfigured()) {
     try {
       if (isVercel) {
-        await googleSheetsSync.deleteStudent(submissionId);
+        const dRes = await googleSheetsSync.deleteStudent(submissionId);
+        updateHistorySyncStatus(histEntry?.id, dRes?.success ? 'Synced' : 'Failed');
       } else {
-        googleSheetsSync.deleteStudent(submissionId).catch(e => {
-          console.warn('[GoogleSheets] Delete sync warning:', e.message);
-        });
+        googleSheetsSync.deleteStudent(submissionId)
+          .then(dRes => updateHistorySyncStatus(histEntry?.id, dRes?.success ? 'Synced' : 'Failed'))
+          .catch(() => updateHistorySyncStatus(histEntry?.id, 'Failed'));
       }
-    } catch (e) {}
+    } catch (e) {
+      updateHistorySyncStatus(histEntry?.id, 'Failed');
+    }
+  } else {
+    updateHistorySyncStatus(histEntry?.id, 'Synced');
   }
 
   res.json({ success: true });
@@ -643,6 +736,14 @@ app.post('/api/staff', requireAdmin, async (req, res) => {
     scheduleDatabaseToExcel(100);
 
     // Notify admin & create permanent history log
+    const staffEditHist = recordSubmissionHistory({
+      recordType: 'Staff',
+      referenceId: staffId,
+      action: 'Updated',
+      summary: `${name} · ${role} · ${department} · ${mobile}`,
+      syncStatus: 'Pending',
+      submittedBy: 'Admin'
+    });
     try {
       const notifications = readJson(notificationsFile, []);
       notifications.push({
@@ -660,19 +761,26 @@ app.post('/api/staff', requireAdmin, async (req, res) => {
 
     if (googleSheetsSync.isConfigured()) {
       if (isVercel) {
-        await googleSheetsSync.upsertStaff(staffList[existingIndex]).catch(e => {
-          console.warn('[GoogleSheets] Staff edit sync warning:', e.message);
-        });
+        await googleSheetsSync.upsertStaff(staffList[existingIndex])
+          .then(r => updateHistorySyncStatus(staffEditHist?.id, r?.success ? 'Synced' : 'Failed'))
+          .catch(e => {
+            updateHistorySyncStatus(staffEditHist?.id, 'Failed');
+            console.warn('[GoogleSheets] Staff edit sync warning:', e.message);
+          });
       } else {
         setImmediate(async () => {
           try {
-            await googleSheetsSync.upsertStaff(staffList[existingIndex]);
+            const r = await googleSheetsSync.upsertStaff(staffList[existingIndex]);
+            updateHistorySyncStatus(staffEditHist?.id, r?.success ? 'Synced' : 'Failed');
             console.log(`[GoogleSheets AutoPush] Successfully updated staff (${staffId} - ${name}) in live Google Sheet.`);
           } catch (e) {
+            updateHistorySyncStatus(staffEditHist?.id, 'Failed');
             console.warn('[GoogleSheets] Staff edit sync warning:', e.message);
           }
         });
       }
+    } else {
+      updateHistorySyncStatus(staffEditHist?.id, 'Synced');
     }
 
     const { passwordHash, salt, ...publicData } = staffList[existingIndex];
@@ -717,6 +825,14 @@ app.post('/api/staff', requireAdmin, async (req, res) => {
   scheduleDatabaseToExcel(100);
 
   // Notify admin & create permanent history log
+  const staffCreateHist = recordSubmissionHistory({
+    recordType: 'Staff',
+    referenceId: newStaff.staffId,
+    action: 'Created',
+    summary: `${name} · ${role} · ${department} · ${mobile}`,
+    syncStatus: 'Pending',
+    submittedBy: 'Admin'
+  });
   try {
     const notifications = readJson(notificationsFile, []);
     notifications.push({
@@ -734,19 +850,26 @@ app.post('/api/staff', requireAdmin, async (req, res) => {
 
   if (googleSheetsSync.isConfigured()) {
     if (isVercel) {
-      await googleSheetsSync.upsertStaff(newStaff).catch(e => {
-        console.warn('[GoogleSheets] New staff sync warning:', e.message);
-      });
+      await googleSheetsSync.upsertStaff(newStaff)
+        .then(r => updateHistorySyncStatus(staffCreateHist?.id, r?.success ? 'Synced' : 'Failed'))
+        .catch(e => {
+          updateHistorySyncStatus(staffCreateHist?.id, 'Failed');
+          console.warn('[GoogleSheets] New staff sync warning:', e.message);
+        });
     } else {
       setImmediate(async () => {
         try {
-          await googleSheetsSync.upsertStaff(newStaff);
+          const r = await googleSheetsSync.upsertStaff(newStaff);
+          updateHistorySyncStatus(staffCreateHist?.id, r?.success ? 'Synced' : 'Failed');
           console.log(`[GoogleSheets AutoPush] Successfully pushed new staff (${newStaff.staffId} - ${name}) to live Google Sheet.`);
         } catch (e) {
+          updateHistorySyncStatus(staffCreateHist?.id, 'Failed');
           console.warn('[GoogleSheets] New staff sync warning:', e.message);
         }
       });
     }
+  } else {
+    updateHistorySyncStatus(staffCreateHist?.id, 'Synced');
   }
   
   const { passwordHash: ph, salt: st, ...publicData } = newStaff;
@@ -782,8 +905,17 @@ app.post('/api/staff/reset-password', requireAdmin, (req, res) => {
 app.post('/api/staff/delete', requireAdmin, (req, res) => {
   const { staffId } = req.body;
   const staffList = readJson(staffFile, []);
+  const target = staffList.find(s => s.staffId === staffId);
   const filtered = staffList.filter(s => s.staffId !== staffId);
   writeJson(staffFile, filtered);
+  recordSubmissionHistory({
+    recordType: 'Staff',
+    referenceId: staffId,
+    action: 'Deleted',
+    summary: `Deleted staff record: ${target?.name || staffId}`,
+    syncStatus: 'Synced',
+    submittedBy: 'Admin'
+  });
   res.json({ success: true });
 });
 
@@ -1118,6 +1250,140 @@ app.post('/api/staff/notifications/read', requireStaff, (req, res) => {
 });
 
 // ── Admin Endpoints ──
+// Admin immutable submission history (with search, type/status/date-range filters & pagination)
+app.get('/api/admin/history', requireAdmin, (req, res) => {
+  const { type = '', status = '', q = '', from = '', to = '', page = '1', limit = '20' } = req.query;
+  let list = readJson(historyFile, []);
+
+  // Seed history from existing notifications if historyFile is brand new
+  if (list.length === 0) {
+    const notifs = readJson(notificationsFile, []).filter(n => n.staffId === 'admin');
+    if (notifs.length > 0) {
+      list = notifs.map((n, idx) => {
+        const dt = n.createdAt ? new Date(n.createdAt) : new Date();
+        let recType = 'System';
+        if (n.type === 'submission') recType = 'Student';
+        else if (n.type === 'staff') recType = 'Staff';
+        else if (n.type === 'address') recType = 'Address';
+        return {
+          id: `HIST-${String(idx + 1).padStart(4, '0')}`,
+          recordType: recType,
+          referenceId: n.id || '',
+          action: (n.message || '').toLowerCase().includes('updated') ? 'Updated' : 'Created',
+          summary: n.message || '',
+          submissionDate: dt.toISOString().slice(0, 10),
+          submissionTime: dt.toTimeString().slice(0, 8),
+          createdAt: dt.toISOString(),
+          updatedAt: dt.toISOString(),
+          syncStatus: 'Synced',
+          submittedBy: 'Admin / User'
+        };
+      });
+      try { fs.writeFileSync(historyFile, JSON.stringify(list, null, 2), 'utf8'); } catch (e) {}
+    }
+  }
+
+  let filtered = list.slice().reverse(); // Newest first
+  if (type && type !== 'All') {
+    filtered = filtered.filter(h => String(h.recordType).toLowerCase() === type.toLowerCase());
+  }
+  if (status && status !== 'All') {
+    filtered = filtered.filter(h => String(h.syncStatus).toLowerCase() === status.toLowerCase());
+  }
+  if (from) {
+    filtered = filtered.filter(h => (h.submissionDate || '') >= from);
+  }
+  if (to) {
+    filtered = filtered.filter(h => (h.submissionDate || '') <= to);
+  }
+  if (q && q.trim()) {
+    const lq = q.trim().toLowerCase();
+    filtered = filtered.filter(h =>
+      (h.id || '').toLowerCase().includes(lq) ||
+      (h.referenceId || '').toLowerCase().includes(lq) ||
+      (h.summary || '').toLowerCase().includes(lq) ||
+      (h.submittedBy || '').toLowerCase().includes(lq) ||
+      (h.recordType || '').toLowerCase().includes(lq)
+    );
+  }
+
+  const pageNum = Math.max(1, parseInt(page, 10) || 1);
+  const pageSize = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
+  const total = filtered.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const items = filtered.slice((pageNum - 1) * pageSize, pageNum * pageSize);
+
+  res.json({
+    success: true,
+    total,
+    allTotal: list.length,
+    page: pageNum,
+    limit: pageSize,
+    totalPages,
+    items
+  });
+});
+
+// Admin sync status (Synced / Pending / Failed)
+app.get('/api/admin/sync-status', requireAdmin, (req, res) => {
+  const state = getSyncState();
+  const history = readJson(historyFile, []);
+  const pendingCount = history.filter(h => h.syncStatus === 'Pending' || h.syncStatus === 'Failed').length;
+  const submissions = readJson(submissionsFile, []);
+  const staff = readJson(staffFile, []);
+  const addresses = readJson(addressesFile, []);
+  res.json({
+    success: true,
+    status: pendingCount > 0 && state.status === 'Synced' ? 'Pending' : state.status,
+    lastSyncAt: state.lastSyncAt,
+    lastError: state.lastError,
+    pendingCount,
+    counts: {
+      students: submissions.length,
+      staff: staff.length,
+      addresses: addresses.length,
+      history: history.length
+    }
+  });
+});
+
+// Admin manual Sync Now (syncs Excel workbook + retries any Pending/Failed cloud syncs)
+app.post('/api/admin/sync-now', requireAdmin, async (req, res) => {
+  try {
+    syncDatabaseToExcel();
+    const submissions = readJson(submissionsFile, []);
+    const staff = readJson(staffFile, []);
+    const addresses = readJson(addressesFile, []);
+
+    let cloudResult = { success: true };
+    if (googleSheetsSync.isConfigured()) {
+      cloudResult = await googleSheetsSync.pushToGoogleSheets(submissions, staff, addresses);
+    }
+
+    if (cloudResult && cloudResult.success) {
+      const history = readJson(historyFile, []);
+      let changed = false;
+      history.forEach(h => {
+        if (h.syncStatus === 'Pending' || h.syncStatus === 'Failed') {
+          h.syncStatus = 'Synced';
+          h.updatedAt = new Date().toISOString();
+          changed = true;
+        }
+      });
+      if (changed) fs.writeFileSync(historyFile, JSON.stringify(history, null, 2), 'utf8');
+      const state = updateSyncState({ status: 'Synced', lastSyncAt: new Date().toISOString(), lastError: null });
+      return res.json({ success: true, status: 'Synced', state, counts: { students: submissions.length, staff: staff.length, addresses: addresses.length } });
+    } else {
+      const errMsg = (cloudResult && cloudResult.error) || 'Cloud sync failed';
+      const state = updateSyncState({ status: 'Failed', lastError: errMsg });
+      return res.status(502).json({ success: false, status: 'Failed', error: errMsg, state });
+    }
+  } catch (err) {
+    const state = updateSyncState({ status: 'Failed', lastError: err.message });
+    res.status(500).json({ success: false, status: 'Failed', error: err.message, state });
+  }
+});
+
 // Admin notifications list
 app.get('/api/admin/notifications', requireAdmin, (req, res) => {
   const list = readJson(notificationsFile, []);
@@ -1435,6 +1701,14 @@ app.post('/api/addresses', async (req, res) => {
   scheduleDatabaseToExcel(100);
 
   // Notify admin & create permanent history log
+  const addrHist = recordSubmissionHistory({
+    recordType: 'Address',
+    referenceId: recordToSave.id,
+    action: existingIdx !== -1 ? 'Updated' : 'Created',
+    summary: `${(recordToSave.to && recordToSave.to.name) || 'Recipient'} · ${(recordToSave.to && recordToSave.to.city) || ''} · ${(recordToSave.to && recordToSave.to.phone) || ''}`,
+    syncStatus: 'Pending',
+    submittedBy: enteredBy
+  });
   try {
     const toName = (recordToSave.to && recordToSave.to.name) || 'Recipient';
     const city = (recordToSave.to && recordToSave.to.city) || '';
@@ -1458,10 +1732,16 @@ app.post('/api/addresses', async (req, res) => {
       try {
         const syncRes = await googleSheetsSync.upsertAddress(recordToSave);
         cloudSynced = !!(syncRes && syncRes.success);
+        updateHistorySyncStatus(addrHist?.id, cloudSynced ? 'Synced' : 'Failed');
+        updateSyncState({ status: cloudSynced ? 'Synced' : 'Failed', lastSyncAt: cloudSynced ? new Date().toISOString() : getSyncState().lastSyncAt, lastError: cloudSynced ? null : (syncRes?.error || 'Sync failed') });
         console.log(`[GoogleSheets] Address (${recordToSave.id}) permanent cloud sync:`, cloudSynced);
       } catch (e) {
+        updateHistorySyncStatus(addrHist?.id, 'Failed');
+        updateSyncState({ status: 'Failed', lastError: e.message });
         console.warn('[GoogleSheets] Address upsert warning:', e.message);
       }
+    } else {
+      updateHistorySyncStatus(addrHist?.id, 'Synced');
     }
     return res.json({ success: true, address: recordToSave, cloudSynced });
   }
@@ -1472,12 +1752,19 @@ app.post('/api/addresses', async (req, res) => {
   if (googleSheetsSync.isConfigured()) {
     setImmediate(async () => {
       try {
-        await googleSheetsSync.upsertAddress(recordToSave);
+        const syncRes = await googleSheetsSync.upsertAddress(recordToSave);
+        const ok = !!(syncRes && syncRes.success);
+        updateHistorySyncStatus(addrHist?.id, ok ? 'Synced' : 'Failed');
+        updateSyncState({ status: ok ? 'Synced' : 'Failed', lastSyncAt: ok ? new Date().toISOString() : getSyncState().lastSyncAt, lastError: ok ? null : (syncRes?.error || 'Sync failed') });
         console.log(`[GoogleSheets AutoPush] Address (${recordToSave.id}) synced to live Google Sheet.`);
       } catch (e) {
+        updateHistorySyncStatus(addrHist?.id, 'Failed');
+        updateSyncState({ status: 'Failed', lastError: e.message });
         console.warn('[GoogleSheets] Address upsert warning:', e.message);
       }
     });
+  } else {
+    updateHistorySyncStatus(addrHist?.id, 'Synced');
   }
 });
 
@@ -1604,6 +1891,7 @@ app.delete('/api/addresses/:id', async (req, res) => {
     } catch (e) {}
   }
   const initialLen = addresses.length;
+  const targetAddr = addresses.find(a => a.id === id);
   addresses = addresses.filter(a => a.id !== id);
 
   if (addresses.length === initialLen) {
@@ -1611,12 +1899,24 @@ app.delete('/api/addresses/:id', async (req, res) => {
   }
 
   writeJson(addressesFile, addresses, { skipCloudSync: true });
+  const delAddrHist = recordSubmissionHistory({
+    recordType: 'Address',
+    referenceId: id,
+    action: 'Deleted',
+    summary: `Deleted address record: ${(targetAddr?.to && targetAddr.to.name) || id}`,
+    syncStatus: 'Pending',
+    submittedBy: 'Admin / User'
+  });
   if (googleSheetsSync.isConfigured()) {
     try {
-      await googleSheetsSync.pushAddressesOnly(addresses, { isDelete: true });
+      const r = await googleSheetsSync.pushAddressesOnly(addresses, { isDelete: true });
+      updateHistorySyncStatus(delAddrHist?.id, r?.success ? 'Synced' : 'Failed');
     } catch (e) {
+      updateHistorySyncStatus(delAddrHist?.id, 'Failed');
       console.warn('[GoogleSheets] Delete address cloud sync warning:', e.message);
     }
+  } else {
+    updateHistorySyncStatus(delAddrHist?.id, 'Synced');
   }
   res.json({ success: true, id });
 });

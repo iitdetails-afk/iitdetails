@@ -790,10 +790,16 @@
         <span class="nav-icon">📋</span> Submissions
         <span class="nav-badge" id="countBadge">0</span>
       </button>
+      <button class="nav-item" id="navHistory" onclick="showView('history')">
+        <span class="nav-icon">📜</span> Submission History
+      </button>
 
       <div class="nav-label">Manage</div>
       <button class="nav-item" id="navStaff" onclick="showView('staff')">
         <span class="nav-icon">👥</span> Staff Management
+      </button>
+      <button class="nav-item" id="navAddresses" onclick="showView('addresses')">
+        <span class="nav-icon">📍</span> Address Records
       </button>
       <button class="nav-item" id="navLeaves" onclick="showView('leaves')">
         <span class="nav-icon">✉️</span> Leave Management
@@ -861,24 +867,37 @@
 
       <div class="stats-grid" id="statsGrid">
         <div class="stat-card purple">
-          <span class="stat-icon">📋</span>
+          <span class="stat-icon">🎓</span>
           <div class="stat-value" id="statTotal">—</div>
-          <div class="stat-label">Total Submissions</div>
+          <div class="stat-label">Total Students</div>
         </div>
         <div class="stat-card gold">
-          <span class="stat-icon">📅</span>
-          <div class="stat-value" id="statToday">—</div>
-          <div class="stat-label">Added Today</div>
+          <span class="stat-icon">👥</span>
+          <div class="stat-value" id="statDashStaff">—</div>
+          <div class="stat-label">Total Staff</div>
         </div>
         <div class="stat-card green">
-          <span class="stat-icon">✅</span>
-          <div class="stat-value" id="statWithPhoto">—</div>
-          <div class="stat-label">With Photo</div>
+          <span class="stat-icon">📍</span>
+          <div class="stat-value" id="statDashAddress">—</div>
+          <div class="stat-label">Total Address Records</div>
         </div>
         <div class="stat-card blue">
-          <span class="stat-icon">📆</span>
-          <div class="stat-value" id="statThisWeek">—</div>
-          <div class="stat-label">This Week</div>
+          <span class="stat-icon">📜</span>
+          <div class="stat-value" id="statDashHistory">—</div>
+          <div class="stat-label">Total Submissions</div>
+        </div>
+      </div>
+
+      <!-- Excel & Cloud Sync Status Bar -->
+      <div style="background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 18px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+          <span style="font-size: 13px; font-weight: 700; color: var(--text);">📊 Excel &amp; Cloud Sync:</span>
+          <span id="dashSyncBadge" class="sub-id-badge" style="background: rgba(16,185,129,0.12); color: var(--green);">Synced</span>
+          <span id="dashSyncTime" style="font-size: 12px; color: var(--text3);">Checking status...</span>
+        </div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <button class="btn btn-purple btn-sm" id="dashSyncNowBtn" onclick="syncAllNowAdmin()">🔄 Sync Now</button>
+          <button class="btn btn-ghost btn-sm" onclick="showView('history')">📜 View Audit History</button>
         </div>
       </div>
 
@@ -906,8 +925,11 @@
             </div>
             <div class="search-bar" style="flex:1; max-width:360px;">
               <span>🔍</span>
-              <input type="text" id="searchInput" placeholder="Search by ID, name, mobile, email…" oninput="filterSubmissions()">
+              <input type="text" id="searchInput" placeholder="Search by ID, name, dept, mobile, email…" oninput="filterSubmissions()">
             </div>
+            <select id="subDeptFilter" onchange="filterSubmissions()" style="padding:8px 12px; background:var(--surface2); border:1px solid var(--border); border-radius:var(--radius-sm); color:var(--text); font-size:12px; outline:none;">
+              <option value="">All Departments / Batches</option>
+            </select>
           </div>
           <div style="display:flex; gap:8px;">
             <a href="/api/excel/download" class="btn btn-purple btn-sm" style="text-decoration:none;">📊 Master Excel (3 Sheets)</a>
@@ -1155,6 +1177,101 @@
     </div>
 
 
+
+    <!-- ── ADDRESS RECORDS VIEW ── -->
+    <div class="view" id="viewAddresses">
+      <div class="table-wrap">
+        <div class="table-header">
+          <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; flex:1;">
+            <div class="table-title">Address Records <span class="table-count" id="adminAddrCount">0</span></div>
+            <div class="search-bar" style="flex:1; max-width:320px;">
+              <span>🔍</span>
+              <input type="text" id="addrSearchInput" placeholder="Search name, address, phone, city…" oninput="renderAdminAddresses()">
+            </div>
+            <select id="addrSortSelect" onchange="renderAdminAddresses()" style="padding:8px 12px; background:var(--surface2); border:1px solid var(--border); border-radius:var(--radius-sm); color:var(--text); font-size:12px; outline:none;">
+              <option value="newest">Newest First</option>
+              <option value="oldest">Oldest First</option>
+              <option value="name">Recipient A–Z</option>
+            </select>
+          </div>
+          <div style="display:flex; gap:8px;">
+            <a href="address.html" target="_blank" class="btn btn-purple btn-sm" style="text-decoration:none;">+ Open Address Manager ↗</a>
+          </div>
+        </div>
+        <div style="overflow-x:auto; padding:12px 16px;">
+          <table style="width:100%; border-collapse:collapse; font-size:13px;">
+            <thead>
+              <tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--text3);">
+                <th style="padding:10px 8px;">ID</th>
+                <th style="padding:10px 8px;">Date &amp; Time</th>
+                <th style="padding:10px 8px;">Entered By</th>
+                <th style="padding:10px 8px;">Recipient (To)</th>
+                <th style="padding:10px 8px;">Sender (From)</th>
+                <th style="padding:10px 8px; text-align:right;">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="adminAddressTbody">
+              <tr><td colspan="6" style="text-align:center; padding:24px; color:var(--text3);">Loading addresses...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- ── PERMANENT SUBMISSION HISTORY VIEW ── -->
+    <div class="view" id="viewHistory">
+      <div class="table-wrap">
+        <div class="table-header" style="flex-wrap:wrap; gap:12px;">
+          <div class="table-title">Permanent Submission History <span class="table-count" id="historyTotalCount">0</span></div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <div class="search-bar" style="min-width:220px;">
+              <span>🔍</span>
+              <input type="text" id="histSearchInput" placeholder="Search ID, summary, user…" oninput="loadAdminHistory(1)">
+            </div>
+            <select id="histTypeFilter" onchange="loadAdminHistory(1)" style="padding:8px 10px; background:var(--surface2); border:1px solid var(--border); border-radius:var(--radius-sm); color:var(--text); font-size:12px; outline:none;">
+              <option value="All">All Types</option>
+              <option value="Student">Student</option>
+              <option value="Staff">Staff</option>
+              <option value="Address">Address</option>
+            </select>
+            <select id="histStatusFilter" onchange="loadAdminHistory(1)" style="padding:8px 10px; background:var(--surface2); border:1px solid var(--border); border-radius:var(--radius-sm); color:var(--text); font-size:12px; outline:none;">
+              <option value="All">All Sync Status</option>
+              <option value="Synced">Synced</option>
+              <option value="Pending">Pending</option>
+              <option value="Failed">Failed</option>
+            </select>
+            <input type="date" id="histFromDate" onchange="loadAdminHistory(1)" title="From Date" style="padding:7px 8px; background:var(--surface2); border:1px solid var(--border); border-radius:var(--radius-sm); color:var(--text); font-size:12px;">
+            <input type="date" id="histToDate" onchange="loadAdminHistory(1)" title="To Date" style="padding:7px 8px; background:var(--surface2); border:1px solid var(--border); border-radius:var(--radius-sm); color:var(--text); font-size:12px;">
+          </div>
+        </div>
+        <div style="overflow-x:auto; padding:12px 16px;">
+          <table style="width:100%; border-collapse:collapse; font-size:13px;">
+            <thead>
+              <tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--text3);">
+                <th style="padding:10px 8px;">History ID</th>
+                <th style="padding:10px 8px;">Type</th>
+                <th style="padding:10px 8px;">Action</th>
+                <th style="padding:10px 8px;">Reference ID</th>
+                <th style="padding:10px 8px;">Details</th>
+                <th style="padding:10px 8px;">Date &amp; Time</th>
+                <th style="padding:10px 8px;">Sync Status</th>
+                <th style="padding:10px 8px;">Submitted By</th>
+              </tr>
+            </thead>
+            <tbody id="adminHistoryTbody">
+              <tr><td colspan="8" style="text-align:center; padding:24px; color:var(--text3);">Loading history...</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; padding:12px 16px; border-top:1px solid var(--border);">
+          <span id="histPageInfo" style="font-size:12px; color:var(--text3);">Page 1 of 1</span>
+          <div style="display:flex; gap:8px;">
+            <button class="btn btn-ghost btn-sm" id="histPrevBtn" onclick="loadAdminHistory(historyCurrentPage - 1)">← Prev</button>
+            <button class="btn btn-ghost btn-sm" id="histNextBtn" onclick="loadAdminHistory(historyCurrentPage + 1)">Next →</button>
+          </div>
+        </div>
+      </div>
+    </div>
 
     <!-- ── NOTIFICATIONS VIEW ── -->
     <div class="view" id="viewNotifications">
@@ -1618,8 +1735,10 @@
 
   // ── Views ──
   const viewMeta = {
-    dashboard:      { title: 'Dashboard', subtitle: 'Overview of all submissions' },
+    dashboard:      { title: 'Dashboard', subtitle: 'Overview of Students, Staff, Addresses & Sync Status' },
     submissions:    { title: 'Submissions', subtitle: 'Manage and search all student records' },
+    history:        { title: 'Submission History', subtitle: 'Permanent audit log across Student, Staff, and Address records' },
+    addresses:      { title: 'Address Records', subtitle: 'Manage all permanent courier & shipping addresses' },
     settings:       { title: 'Settings', subtitle: 'Configure integrations and security' },
     excel:          { title: 'Excel & Google Sheets Database', subtitle: 'Permanent multi-sheet storage (Staff, Students, Addresses) with Google Drive cloud sync' },
     notifications:  { title: 'Notifications', subtitle: 'Official notices and submission alerts' },
@@ -1641,6 +1760,10 @@
     if (name === 'excel') {
       loadExcelStatus();
       loadGoogleSheetsConfig();
+    } else if (name === 'addresses') {
+      loadAddressesAdmin();
+    } else if (name === 'history') {
+      loadAdminHistory(1);
     } else if (name === 'leaves') {
       loadLeavesRequests();
     } else if (name === 'tasks') {
@@ -2052,9 +2175,229 @@
     return localData;
   }
 
+  let allAddresses = [];
+  let historyCurrentPage = 1;
+  let historyTotalCount = 0;
+
+  async function loadAddressesAdmin() {
+    try {
+      const res = await fetch('/api/addresses?blocking=true');
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.addresses)) {
+          allAddresses = data.addresses;
+          renderAdminAddresses();
+          renderStats();
+          return allAddresses;
+        }
+      }
+    } catch (e) {}
+    const direct = await pullGoogleSheetsDirectAdmin();
+    if (direct && direct.success && Array.isArray(direct.addresses)) {
+      allAddresses = direct.addresses.map(row => ({
+        id: row['Address ID'] || row['id'] || '',
+        dateTime: row['Date & Time'] || '',
+        enteredBy: row['Entered By'] || 'Admin / Staff',
+        to: {
+          name: row['To: Recipient Name'] || '',
+          line1: row['To: Address Line 1'] || '',
+          city: row['To: City / District'] || '',
+          state: row['To: State'] || '',
+          pincode: String(row['To: Pincode'] || ''),
+          phone: String(row['To: Primary Phone'] || '')
+        },
+        from: {
+          name: row['From: Sender / Org Name'] || 'Indian Info Tech',
+          city: row['From: City'] || 'Namakkal',
+          pincode: String(row['From: Pincode'] || '637001')
+        }
+      })).reverse();
+      renderAdminAddresses();
+      renderStats();
+    }
+    return allAddresses;
+  }
+
+  function renderAdminAddresses() {
+    const tbody = document.getElementById('adminAddressTbody');
+    const countEl = document.getElementById('adminAddrCount');
+    if (!tbody) return;
+
+    const q = (document.getElementById('addrSearchInput')?.value || '').toLowerCase().trim();
+    const sortBy = document.getElementById('addrSortSelect')?.value || 'newest';
+
+    let list = allAddresses.filter(a => {
+      if (!a) return false;
+      const to = a.to || {};
+      const from = a.from || {};
+      const hay = `${a.id || ''} ${a.enteredBy || ''} ${to.name || ''} ${to.line1 || ''} ${to.city || ''} ${to.state || ''} ${to.pincode || ''} ${to.phone || ''} ${from.name || ''}`.toLowerCase();
+      return !q || hay.includes(q);
+    });
+
+    if (sortBy === 'oldest') {
+      list = list.slice().reverse();
+    } else if (sortBy === 'name') {
+      list = list.slice().sort((a, b) => ((a.to?.name || '').localeCompare(b.to?.name || '')));
+    }
+
+    if (countEl) countEl.textContent = list.length;
+
+    if (!list.length) {
+      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:24px; color:var(--text3);">No address records found.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = list.map(a => {
+      const to = a.to || {};
+      const from = a.from || {};
+      return `
+        <tr style="border-bottom:1px solid var(--border);">
+          <td style="padding:10px 8px; font-weight:700;">${a.id || '—'}</td>
+          <td style="padding:10px 8px; font-size:12px; color:var(--text2);">${a.dateTime || '—'}</td>
+          <td style="padding:10px 8px;"><span class="sub-id-badge" style="background:rgba(59,130,246,0.12); color:#2563eb;">👤 ${a.enteredBy || 'Admin / Staff'}</span></td>
+          <td style="padding:10px 8px;"><strong>${to.name || '—'}</strong><br><span style="font-size:11px; color:var(--text3);">${[to.line1, to.city, to.state].filter(Boolean).join(', ')} ${to.pincode ? '- ' + to.pincode : ''} · 📞 ${to.phone || '—'}</span></td>
+          <td style="padding:10px 8px; font-size:12px;">${from.name || 'Indian Info Tech'}<br><span style="font-size:11px; color:var(--text3);">${from.city || ''} ${from.pincode || ''}</span></td>
+          <td style="padding:10px 8px; text-align:right;">
+            <a href="address.html" target="_blank" class="btn btn-ghost btn-sm" style="text-decoration:none;" title="Edit in Address Manager">✏️</a>
+            <button class="btn btn-danger btn-sm" onclick="deleteAdminAddress('${a.id}')" title="Delete Address">🗑</button>
+          </td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  async function deleteAdminAddress(id) {
+    if (!id || !confirm(`Delete address ${id}? This action is permanent (audit history will be kept).`)) return;
+    try {
+      const res = await fetch('/api/addresses/' + encodeURIComponent(id), { method: 'DELETE' });
+      if (res.ok) {
+        allAddresses = allAddresses.filter(a => a.id !== id);
+        renderAdminAddresses();
+        renderStats();
+        showToast(`Address ${id} deleted.`, 'error');
+      }
+    } catch (e) {
+      showToast('Failed to delete address.', 'error');
+    }
+  }
+
+  async function loadAdminHistory(page = 1) {
+    const token = localStorage.getItem('iitAdminToken') || '';
+    if (!token) return;
+    historyCurrentPage = Math.max(1, page);
+    const params = new URLSearchParams({
+      page: String(historyCurrentPage),
+      limit: '15',
+      type: document.getElementById('histTypeFilter')?.value || 'All',
+      status: document.getElementById('histStatusFilter')?.value || 'All',
+      q: document.getElementById('histSearchInput')?.value.trim() || '',
+      from: document.getElementById('histFromDate')?.value || '',
+      to: document.getElementById('histToDate')?.value || ''
+    });
+
+    try {
+      const res = await fetch('/api/admin/history?' + params.toString(), {
+        headers: { Authorization: 'Bearer ' + token }
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      historyTotalCount = data.allTotal || data.total || 0;
+      const countEl = document.getElementById('historyTotalCount');
+      if (countEl) countEl.textContent = data.total || 0;
+      renderStats();
+
+      const tbody = document.getElementById('adminHistoryTbody');
+      const items = data.items || [];
+      if (!items.length) {
+        tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; padding:24px; color:var(--text3);">No submission history records found.</td></tr>';
+      } else {
+        tbody.innerHTML = items.map(h => {
+          const typeColors = { Student: 'rgba(16,185,129,0.12); color:#059669;', Staff: 'rgba(99,102,241,0.12); color:#4f46e5;', Address: 'rgba(245,158,11,0.12); color:#d97706;' };
+          const statusColors = { Synced: 'rgba(16,185,129,0.12); color:#059669;', Pending: 'rgba(245,158,11,0.12); color:#d97706;', Failed: 'rgba(239,68,68,0.12); color:#dc2626;' };
+          return `
+            <tr style="border-bottom:1px solid var(--border);">
+              <td style="padding:10px 8px; font-family:monospace; font-weight:700;">${h.id}</td>
+              <td style="padding:10px 8px;"><span class="sub-id-badge" style="background:${typeColors[h.recordType] || 'var(--surface2);'}">${h.recordType}</span></td>
+              <td style="padding:10px 8px; font-weight:600;">${h.action}</td>
+              <td style="padding:10px 8px; font-family:monospace;">${h.referenceId || '—'}</td>
+              <td style="padding:10px 8px; max-width:260px;">${h.summary || '—'}</td>
+              <td style="padding:10px 8px; font-size:12px; color:var(--text2);">${h.submissionDate || ''} ${h.submissionTime || ''}</td>
+              <td style="padding:10px 8px;"><span class="sub-id-badge" style="background:${statusColors[h.syncStatus] || ''}">${h.syncStatus || 'Synced'}</span></td>
+              <td style="padding:10px 8px; font-size:12px;">${h.submittedBy || 'Admin'}</td>
+            </tr>
+          `;
+        }).join('');
+      }
+
+      const pageInfo = document.getElementById('histPageInfo');
+      if (pageInfo) pageInfo.textContent = `Page ${data.page} of ${data.totalPages} (${data.total} entries)`;
+      const prevBtn = document.getElementById('histPrevBtn');
+      const nextBtn = document.getElementById('histNextBtn');
+      if (prevBtn) prevBtn.disabled = data.page <= 1;
+      if (nextBtn) nextBtn.disabled = data.page >= data.totalPages;
+    } catch (e) {}
+  }
+
+  async function loadDashSyncStatus() {
+    const token = localStorage.getItem('iitAdminToken') || '';
+    if (!token) return;
+    try {
+      const res = await fetch('/api/admin/sync-status', { headers: { Authorization: 'Bearer ' + token } });
+      if (!res.ok) return;
+      const data = await res.json();
+      const badge = document.getElementById('dashSyncBadge');
+      const timeEl = document.getElementById('dashSyncTime');
+      if (badge) {
+        badge.textContent = data.status || 'Synced';
+        if (data.status === 'Failed') {
+          badge.style.background = 'rgba(239,68,68,0.12)';
+          badge.style.color = '#dc2626';
+        } else if (data.status === 'Pending') {
+          badge.style.background = 'rgba(245,158,11,0.12)';
+          badge.style.color = '#d97706';
+        } else {
+          badge.style.background = 'rgba(16,185,129,0.12)';
+          badge.style.color = '#059669';
+        }
+      }
+      if (timeEl) {
+        const ts = data.lastSyncAt ? new Date(data.lastSyncAt).toLocaleString('en-IN') : 'Active';
+        timeEl.textContent = `Last synced: ${ts}${data.pendingCount ? ' · ' + data.pendingCount + ' pending' : ''}`;
+      }
+      if (data.counts && typeof data.counts.history === 'number') {
+        historyTotalCount = data.counts.history;
+        renderStats();
+      }
+    } catch (e) {}
+  }
+
+  async function syncAllNowAdmin() {
+    const token = localStorage.getItem('iitAdminToken') || '';
+    const btn = document.getElementById('dashSyncNowBtn');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Syncing...'; }
+    try {
+      const res = await fetch('/api/admin/sync-now', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token }
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        showToast('✅ Excel & Cloud sheets synchronized!', 'success');
+      } else {
+        showToast('⚠️ ' + (data.error || 'Sync failed — records kept safe in database.'), 'error');
+      }
+    } catch (e) {
+      showToast('⚠️ Sync failed — records kept safe in database.', 'error');
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '🔄 Sync Now'; }
+      loadDashSyncStatus();
+      loadExcelStatus();
+    }
+  }
+
   async function refreshData() {
     allSubmissions = await loadSubmissions();
-    renderStats();
+    populateSubDeptFilter();
     renderRecent();
     renderSubmissions();
     document.getElementById('countBadge').textContent = allSubmissions.length;
@@ -2062,27 +2405,38 @@
     
     allStaff = await loadStaff();
     renderStaffList();
+
+    await loadAddressesAdmin();
+    await loadDashSyncStatus();
+    renderStats();
     
     showToast('Data refreshed.', 'success');
   }
 
   // ── Stats ──
   function renderStats() {
-    const total = allSubmissions.length;
-    const today = new Date().toLocaleDateString();
-    const todayCount = allSubmissions.filter(s => {
-      try { return new Date(s.submittedAt).toLocaleDateString() === today; } catch { return false; }
-    }).length;
-    const withPhoto = allSubmissions.filter(s => s.photo && s.photo.length > 10).length;
-    const weekAgo = new Date(); weekAgo.setDate(weekAgo.getDate() - 7);
-    const thisWeek = allSubmissions.filter(s => {
-      try { return new Date(s.submittedAt) >= weekAgo; } catch { return false; }
-    }).length;
+    const totalEl = document.getElementById('statTotal');
+    const staffEl = document.getElementById('statDashStaff');
+    const addrEl = document.getElementById('statDashAddress');
+    const histEl = document.getElementById('statDashHistory');
+    if (totalEl) totalEl.textContent = allSubmissions.length;
+    if (staffEl) staffEl.textContent = allStaff.length;
+    if (addrEl) addrEl.textContent = allAddresses.length;
+    if (histEl) histEl.textContent = historyTotalCount || (allSubmissions.length + allStaff.length + allAddresses.length);
+  }
 
-    document.getElementById('statTotal').textContent = total;
-    document.getElementById('statToday').textContent = todayCount;
-    document.getElementById('statWithPhoto').textContent = withPhoto;
-    document.getElementById('statThisWeek').textContent = thisWeek;
+  function populateSubDeptFilter() {
+    const sel = document.getElementById('subDeptFilter');
+    if (!sel) return;
+    const prev = sel.value;
+    const vals = new Set();
+    allSubmissions.forEach(s => {
+      if (s.yearDept && s.yearDept.trim()) vals.add(s.yearDept.trim());
+      if (s.title && s.title.trim()) vals.add(s.title.trim());
+    });
+    sel.innerHTML = '<option value="">All Departments / Batches</option>' +
+      Array.from(vals).sort().map(v => `<option value="${v}">${v}</option>`).join('');
+    if (vals.has(prev)) sel.value = prev;
   }
 
   // ── Render submission card ──
@@ -2136,16 +2490,25 @@
   }
 
   function filterSubmissions() {
-    const q = document.getElementById('searchInput').value.toLowerCase().trim();
-    if (!q) { renderSubmissions(); return; }
-    const filtered = allSubmissions.filter(s =>
-      (s.submissionId || '').toLowerCase().includes(q) ||
-      (s.name || '').toLowerCase().includes(q) ||
-      (s.email || '').toLowerCase().includes(q) ||
-      (s.mobile1 || '').toLowerCase().includes(q) ||
-      (s.mobile2 || '').toLowerCase().includes(q) ||
-      (s.title || '').toLowerCase().includes(q)
-    );
+    const q = (document.getElementById('searchInput')?.value || '').toLowerCase().trim();
+    const dept = (document.getElementById('subDeptFilter')?.value || '').toLowerCase().trim();
+    if (!q && !dept) { renderSubmissions(); return; }
+    const filtered = allSubmissions.filter(s => {
+      const matchesQ = !q ||
+        (s.submissionId || '').toLowerCase().includes(q) ||
+        (s.name || '').toLowerCase().includes(q) ||
+        (s.email || '').toLowerCase().includes(q) ||
+        (s.mobile1 || '').toLowerCase().includes(q) ||
+        (s.mobile2 || '').toLowerCase().includes(q) ||
+        (s.yearDept || '').toLowerCase().includes(q) ||
+        (s.collegeSchool || '').toLowerCase().includes(q) ||
+        (s.city || '').toLowerCase().includes(q) ||
+        (s.title || '').toLowerCase().includes(q);
+      const matchesDept = !dept ||
+        (s.yearDept || '').toLowerCase() === dept ||
+        (s.title || '').toLowerCase() === dept;
+      return matchesQ && matchesDept;
+    });
     renderSubmissions(filtered.reverse());
   }
 
@@ -3436,7 +3799,7 @@
   // ── Init ──
   async function initApp() {
     allSubmissions = await loadSubmissions();
-    renderStats();
+    populateSubDeptFilter();
     renderRecent();
     renderSubmissions();
     document.getElementById('countBadge').textContent = allSubmissions.length;
@@ -3444,6 +3807,10 @@
     
     allStaff = await loadStaff();
     renderStaffList();
+
+    await loadAddressesAdmin();
+    await loadDashSyncStatus();
+    renderStats();
 
     // Load admin notifications immediately
     await loadAdminNotifications();
