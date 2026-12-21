@@ -1982,6 +1982,24 @@
     }
   }
 
+  let _directSheetPullPromise = null;
+  async function pullGoogleSheetsDirectAdmin() {
+    if (_directSheetPullPromise) return _directSheetPullPromise;
+    _directSheetPullPromise = (async () => {
+      try {
+        const url = 'https://script.google.com/macros/s/AKfycbx_luyKLX-eXPnOibeVsWLxaZps0nC_K_FGEEFKKFEE8FhIt-YKaxmD29fgbYccXdcM/exec?action=pull&spreadsheetUrl=' + encodeURIComponent('https://docs.google.com/spreadsheets/d/1pqBKWRtoJJJX9JE5pgoEevwkthjicMLLnowEbFCPihY/edit');
+        const res = await fetch(url, { redirect: 'follow' });
+        if (!res.ok) return null;
+        return await res.json();
+      } catch (e) {
+        return null;
+      } finally {
+        setTimeout(() => { _directSheetPullPromise = null; }, 5000);
+      }
+    })();
+    return _directSheetPullPromise;
+  }
+
   async function loadSubmissions() {
     let localData = [];
     try { localData = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); } catch { localData = []; }
@@ -2006,6 +2024,31 @@
         }
       }
     } catch(e) {}
+    // Direct browser Google Sheets fallback if server API failed
+    const direct = await pullGoogleSheetsDirectAdmin();
+    if (direct && direct.success) {
+      const raw = direct.students || direct.users || [];
+      const mapped = raw.map(row => ({
+        submissionId: row['User / Submission ID'] || row['Submission ID'] || row['submissionId'] || '',
+        name: row['User / Student Name'] || row['Student Name'] || row['name'] || '',
+        fatherName: row['Father / Guardian Name'] || '',
+        title: row['Course / Applied Title'] || '',
+        email: row['Email Address'] || '',
+        mobile1: String(row['Primary Mobile'] || ''),
+        mobile2: String(row['Secondary Mobile'] || ''),
+        city: row['City / District'] || '',
+        state: row['State'] || '',
+        pincode: String(row['Pincode'] || ''),
+        address: row['Full Residential Address'] || '',
+        collegeSchool: row['College / School'] || '',
+        yearDept: row['Department / Year'] || '',
+        submittedAt: row['Submission Date & Time'] || ''
+      })).filter(s => s.submissionId || s.name);
+      if (mapped.length > 0) {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(mapped));
+        return mapped;
+      }
+    }
     return localData;
   }
 
@@ -2358,6 +2401,25 @@
         }
       }
     } catch(e) {}
+    // Direct browser Google Sheets fallback if server API failed
+    const direct = await pullGoogleSheetsDirectAdmin();
+    if (direct && direct.success && Array.isArray(direct.staff) && direct.staff.length > 0) {
+      const mapped = direct.staff.map(row => ({
+        staffId: row['Staff ID'] || row['staffId'] || '',
+        name: row['Full Name'] || row['Name'] || '',
+        mobile: String(row['Mobile Number'] || row['Mobile'] || ''),
+        email: row['Email Address'] || row['Email'] || '',
+        department: row['Department'] || '',
+        role: row['Designation / Role'] || row['Role'] || '',
+        status: row['Account Status'] || row['Status'] || 'Active',
+        createdAt: row['Date of Registration'] || '',
+        updatedAt: row['Last Updated'] || ''
+      })).filter(s => s.staffId || s.name);
+      if (mapped.length > 0) {
+        localStorage.setItem(STAFF_STORAGE_KEY, JSON.stringify(mapped));
+        return mapped;
+      }
+    }
     return localData;
   }
 

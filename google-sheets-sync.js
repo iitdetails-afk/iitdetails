@@ -549,7 +549,8 @@ class GoogleSheetsSync {
       let data;
       if (typeof fetch === 'function') {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 15000);
+        const pullTimeoutMs = process.env.VERCEL ? 8500 : 15000;
+        const timer = setTimeout(() => controller.abort(), pullTimeoutMs);
         try {
           const response = await fetch(pullUrl, {
             method: 'GET',
