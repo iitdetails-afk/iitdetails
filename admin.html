@@ -2510,12 +2510,48 @@
 
   function renderRecent() {
     const list = document.getElementById('recentList');
-    const recent = allSubmissions.slice().reverse().slice(0, 5);
-    if (!recent.length) {
-      list.innerHTML = `<div class="sub-empty"><div class="empty-icon">📭</div><p>No submissions yet.</p></div>`;
+    const recentStudents = allSubmissions.slice().reverse().slice(0, 5);
+    if (recentStudents.length > 0) {
+      list.innerHTML = recentStudents.map(buildSubCard).join('');
       return;
     }
-    list.innerHTML = recent.map(buildSubCard).join('');
+
+    // If no student submissions yet, display recent Staff & Address submissions so Recent Submissions matches Total Submissions
+    const combined = [];
+    allAddresses.slice(0, 4).forEach(a => {
+      combined.push(`
+        <div class="sub-card">
+          <div class="sub-photo">📍</div>
+          <div class="sub-info">
+            <div class="sub-id-badge" style="background:rgba(245,158,11,0.12); color:#d97706;">Address · ${a.id || ''}</div>
+            <div class="sub-name">${(a.to && a.to.name) || 'Recipient'}</div>
+            <div class="sub-meta"><strong>Location:</strong> ${(a.to && a.to.city) || '—'} &nbsp;·&nbsp; <strong>By:</strong> ${a.enteredBy || 'Admin'} &nbsp;·&nbsp; <strong>Date:</strong> ${a.dateTime || '—'}</div>
+          </div>
+          <div class="sub-actions">
+            <button class="btn btn-ghost btn-sm" onclick="showView('addresses')">View →</button>
+          </div>
+        </div>
+      `);
+    });
+    allStaff.slice(0, 2).forEach(s => {
+      combined.push(`
+        <div class="sub-card">
+          <div class="sub-photo">👥</div>
+          <div class="sub-info">
+            <div class="sub-id-badge" style="background:rgba(99,102,241,0.12); color:#4f46e5;">Staff · ${s.staffId || ''}</div>
+            <div class="sub-name">${s.name || 'Staff'}</div>
+            <div class="sub-meta"><strong>Role:</strong> ${s.role || '—'} &nbsp;·&nbsp; <strong>Dept:</strong> ${s.department || '—'}</div>
+          </div>
+          <div class="sub-actions">
+            <button class="btn btn-ghost btn-sm" onclick="showView('staff')">View →</button>
+          </div>
+        </div>
+      `);
+    });
+
+    list.innerHTML = combined.length
+      ? combined.join('')
+      : `<div class="sub-empty"><div class="empty-icon">📭</div><p>No submissions yet.</p></div>`;
   }
 
   function renderSubmissions(data) {
