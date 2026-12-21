@@ -355,7 +355,10 @@ class GoogleSheetsSync {
       const result = await this.sendRequest(config.webAppUrl, payload);
       if (result.success) {
         if (result.counts && !result.action) {
-          const pulled = await this.pullFromGoogleSheets({ force: true }).catch(() => ({}));
+          const pulled = await this.pullFromGoogleSheets({ force: true });
+          if (!pulled || !pulled.success) {
+            return { success: false, error: 'Aborted fallback sync to protect existing Google Sheet data' };
+          }
           const mergedSubs = Array.isArray(pulled.students) ? [...pulled.students.filter(s => s.submissionId !== submission.submissionId), submission] : [submission];
           return this.pushToGoogleSheets(mergedSubs, pulled.staff || [], pulled.addresses || []);
         }
@@ -390,7 +393,10 @@ class GoogleSheetsSync {
       const result = await this.sendRequest(config.webAppUrl, payload);
       if (result.success) {
         if (result.counts && !result.action) {
-          const pulled = await this.pullFromGoogleSheets({ force: true }).catch(() => ({}));
+          const pulled = await this.pullFromGoogleSheets({ force: true });
+          if (!pulled || !pulled.success) {
+            return { success: false, error: 'Aborted fallback sync to protect existing Google Sheet data' };
+          }
           const mergedStaff = Array.isArray(pulled.staff) ? [...pulled.staff.filter(s => s.staffId !== staffMember.staffId), staffMember] : [staffMember];
           return this.pushToGoogleSheets(pulled.students || [], mergedStaff, pulled.addresses || []);
         }
