@@ -1176,33 +1176,8 @@
   }
 
   async function pushDirectToGoogleSheet(data) {
-    try {
-      const cloudUrl = 'https://script.google.com/macros/s/AKfycbx_luyKLX-eXPnOibeVsWLxaZps0nC_K_FGEEFKKFEE8FhIt-YKaxmD29fgbYccXdcM/exec';
-      await fetch(cloudUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          action: 'upsert_user',
-          user: {
-            'User / Submission ID': data.submissionId || '',
-            'User / Student Name': data.name || '',
-            'Course / Applied Title': data.title || '',
-            'Email Address': data.email || '',
-            'Primary Mobile': data.mobile1 || '',
-            'Secondary Mobile': data.mobile2 || '',
-            'Pincode': data.pincode || '',
-            'Full Residential Address': data.address || '',
-            'College / School': data.collegeSchool || '',
-            'Department / Year': data.yearDept || '',
-            'Submission Date & Time': data.submittedAt || new Date().toLocaleString()
-          }
-        }),
-        redirect: 'follow'
-      });
-      console.log('[GoogleSheet Direct] Synced successfully.');
-    } catch (e) {
-      console.warn('[GoogleSheet Direct] Cloud push error:', e);
-    }
+    // Cloud sync is handled authoritatively by the backend /api/submit endpoint.
+    return;
   }
 
   // ── Ultra-Fast Form Submission (Instant < 25ms Response) ──
@@ -1257,33 +1232,15 @@
         // Instant visual confirmation
         showConfirmation(saved, isUpdate || resData.action === 'updated');
         return;
-      } else if (!res.ok) {
-        showToast(resData.error || 'Submission failed.', true);
+      } else {
+        showToast(resData.error || 'Submission failed. Please try again.', true);
         return;
       }
     } catch(err) {
       clearTimeout(timeoutId);
-      console.warn('Fast local fallback applied:', err);
-      let subId = activeSubmissionId;
-      if (!subId) {
-        let c = parseInt(localStorage.getItem(COUNTER_KEY) || '0', 10) + 1;
-        localStorage.setItem(COUNTER_KEY, String(c));
-        subId = `ID-${String(c).padStart(4, '0')}`;
-      }
-      data.submissionId = subId;
-      data.submittedAt = data.submittedAt || new Date().toLocaleString();
-      activeSubmissionId = subId;
-      lastSavedRecord = data;
-
-      const subs = getStoredSubmissions();
-      const existingIdx = subs.findIndex(s => s.submissionId === subId);
-      if (existingIdx !== -1) {
-        subs[existingIdx] = data;
-      } else {
-        subs.push(data);
-      }
-      saveStoredSubmissions(subs);
-      showConfirmation(data, isUpdate);
+      console.error('Submission error:', err);
+      showToast('Could not save to server. Please check your connection and try again.', true);
+      return;
     } finally {
       btnSubmitForm.disabled = false;
       btnSubmitForm.textContent = activeSubmissionId ? '💾 Update & Save Details' : 'Submit';

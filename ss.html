@@ -161,7 +161,7 @@
 
     // Direct cloud pull fallback
     try {
-      const cloudUrl = 'https://script.google.com/macros/s/AKfycbx_luyKLX-eXPnOibeVsWLxaZps0nC_K_FGEEFKKFEE8FhIt-YKaxmD29fgbYccXdcM/exec?action=pull';
+      const cloudUrl = 'https://script.google.com/macros/s/AKfycbzb99mPET0IMUtEIddrzqXVAj0dRT9uB5T--sUCh8ByjkJbwf0LWmEqpVAxu5DxIwcO/exec?action=pull';
       const cloudRes = await fetch(cloudUrl, { redirect: 'follow' });
       if (cloudRes.ok) {
         const cloudData = await cloudRes.json();

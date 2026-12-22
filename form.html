@@ -1319,65 +1319,13 @@
         return;
       }
     } catch (err) {
-      console.warn('Unable to save submission to server, falling back to direct cloud sync and local storage', err);
-      if (!editingId) {
-        data.submissionId = generateSubmissionId();
-        data.submittedAt = new Date().toLocaleString();
-        const submissions = getSubmissions();
-        submissions.push(data);
-        saveSubmissions(submissions);
-      } else {
-        const submissions = getSubmissions();
-        const existing = submissions.find(s => s.submissionId === editingId);
-        data.submittedAt = existing ? existing.submittedAt : new Date().toLocaleString();
-        const idx = submissions.findIndex(s => s.submissionId === editingId);
-        if (idx !== -1) {
-          submissions[idx] = data;
-        } else {
-          submissions.push(data);
-        }
-        saveSubmissions(submissions);
+      console.error('Unable to save submission to server:', err);
+      alert('Could not save submission to the server. Please check your connection and try again.');
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = originalBtnHtml;
       }
-
-      // Direct permanent cloud save to fixed Google Sheets Web App
-      try {
-        const cloudUrl = 'https://script.google.com/macros/s/AKfycbx_luyKLX-eXPnOibeVsWLxaZps0nC_K_FGEEFKKFEE8FhIt-YKaxmD29fgbYccXdcM/exec';
-        await fetch(cloudUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({
-            action: 'upsert_user',
-            user: {
-              'User / Submission ID': data.submissionId,
-              'User / Student Name': data.name || '',
-              'Father / Guardian Name': data.fatherName || '',
-              'Course / Applied Title': data.title || '',
-              'Email Address': data.email || '',
-              'Primary Mobile': data.mobile1 || '',
-              'Secondary Mobile': data.mobile2 || '',
-              'Date of Birth': data.dob || '',
-              'Gender': data.gender || '',
-              'City / District': data.city || '',
-              'State': data.state || '',
-              'Pincode': data.pincode || '',
-              'Full Residential Address': data.address || '',
-              'College / School': data.collegeSchool || '',
-              'Department / Year': data.yearDept || '',
-              'Educational Qualification': data.qualification || '',
-              'Aadhar / ID Number': data.aadhar || '',
-              'Fees Fixed': data.feesFixed || '',
-              'Date of Joining': data.dateJoining || '',
-              'Certificate No': data.certNo || '',
-              'Date of Issue': data.dateIssue || '',
-              'Submission Date & Time': data.submittedAt || new Date().toLocaleString()
-            }
-          }),
-          redirect: 'follow'
-        });
-        console.log('[Direct Cloud Sync] Successfully saved to Google Sheet directly from browser!');
-      } catch (cloudErr) {
-        console.warn('[Direct Cloud Sync] Direct cloud push error:', cloudErr);
-      }
+      return;
     }
 
     // Clear active draft details since this submission is now completed and saved permanently
