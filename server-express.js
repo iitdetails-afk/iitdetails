@@ -289,22 +289,42 @@ function getDeletedTypeForKey(idKey) {
   return 'addresses';
 }
 
-function getDeletedSet(type) {
+function getDeletedMap(type) {
   const data = readJson(deletedIdsFile, { students: [], staff: [], addresses: [] });
-  return new Set((data[type] || []).map(x => String(x).trim().toLowerCase()));
+  const map = new Map();
+  (data[type] || []).forEach(entry => {
+    if (typeof entry === 'string') {
+      map.set(entry.trim().toLowerCase(), 0);
+    } else if (entry && entry.id) {
+      map.set(String(entry.id).trim().toLowerCase(), Date.parse(entry.deletedAt || '') || 0);
+    }
+  });
+  return map;
+}
+
+function isRecordTombstoned(deletedMap, item) {
+  if (!item || !deletedMap || deletedMap.size === 0) return false;
+  const key = item.submissionId || item.staffId || item.id;
+  if (!key) return false;
+  const k = String(key).trim().toLowerCase();
+  if (!deletedMap.has(k)) return false;
+  const deletedAtMs = deletedMap.get(k) || 0;
+  const itemTs = Date.parse(item.updatedAt || item.submittedAt || item.createdAt || '') || 0;
+  // If the remote record was created/updated AFTER the deletion, it is a new record reusing the ID
+  if (deletedAtMs > 0 && itemTs > deletedAtMs) return false;
+  return true;
 }
 
 function recordDeletedId(type, id) {
   if (!id) return;
   const data = readJson(deletedIdsFile, { students: [], staff: [], addresses: [] });
   const list = Array.isArray(data[type]) ? data[type] : [];
-  const norm = String(id).trim();
-  if (!list.some(x => String(x).trim().toLowerCase() === norm.toLowerCase())) {
-    list.push(norm);
-    if (list.length > 500) list.splice(0, list.length - 500);
-    data[type] = list;
-    writeJson(deletedIdsFile, data, { skipCloudSync: true });
-  }
+  const norm = String(id).trim().toLowerCase();
+  const filtered = list.filter(x => (typeof x === 'string' ? x : x && x.id ? x.id : '').trim().toLowerCase() !== norm);
+  filtered.push({ id: String(id).trim(), deletedAt: new Date().toISOString() });
+  if (filtered.length > 500) filtered.splice(0, filtered.length - 500);
+  data[type] = filtered;
+  writeJson(deletedIdsFile, data, { skipCloudSync: true });
 }
 
 function clearDeletedId(type, id) {
@@ -312,7 +332,7 @@ function clearDeletedId(type, id) {
   const data = readJson(deletedIdsFile, { students: [], staff: [], addresses: [] });
   const list = Array.isArray(data[type]) ? data[type] : [];
   const norm = String(id).trim().toLowerCase();
-  const next = list.filter(x => String(x).trim().toLowerCase() !== norm);
+  const next = list.filter(x => (typeof x === 'string' ? x : x && x.id ? x.id : '').trim().toLowerCase() !== norm);
   if (next.length !== list.length) {
     data[type] = next;
     writeJson(deletedIdsFile, data, { skipCloudSync: true });
@@ -321,23 +341,23 @@ function clearDeletedId(type, id) {
 
 function filterNotDeleted(type, list, idKey) {
   if (!Array.isArray(list)) return [];
-  const deleted = getDeletedSet(type);
-  if (deleted.size === 0) return list;
+  const deletedMap = getDeletedMap(type);
+  if (deletedMap.size === 0) return list;
   return list.filter(item => {
     const key = item && item[idKey];
-    return !key || !deleted.has(String(key).trim().toLowerCase());
+    if (!key) return true;
+    return !isRecordTombstoned(deletedMap, { ...item, [idKey]: key });
   });
 }
 
 function mergeById(localList, remoteList, idKey) {
-  const deleted = getDeletedSet(getDeletedTypeForKey(idKey));
+  const deletedMap = getDeletedMap(getDeletedTypeForKey(idKey));
   const map = new Map();
   if (Array.isArray(remoteList)) {
     remoteList.forEach(item => {
       const key = item[idKey];
-      if (key) {
-        const k = String(key).trim().toLowerCase();
-        if (!deleted.has(k)) map.set(k, item);
+      if (key && !isRecordTombstoned(deletedMap, item)) {
+        map.set(String(key).trim().toLowerCase(), item);
       }
     });
   }
