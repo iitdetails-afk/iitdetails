@@ -236,6 +236,11 @@ function triggerBackgroundPull() {
   if (isBackgroundPulling || (now - lastPullTimestamp < 30000) || !googleSheetsSync.isConfigured()) {
     return;
   }
+  // Never pull over unsynced local edits/deletes; wait for retryPendingCloudSync to push first
+  const history = readJson(historyFile, []);
+  if (history.some(h => h.syncStatus === 'Pending' || h.syncStatus === 'Failed')) {
+    return;
+  }
   isBackgroundPulling = true;
   setImmediate(async () => {
     try {
@@ -246,19 +251,19 @@ function triggerBackgroundPull() {
         if (Array.isArray(pulled.students) && pulled.students.length > 0) {
           const local = readJson(submissionsFile, []);
           const merged = local.length === 0 ? pulled.students : mergeById(local, pulled.students, 'submissionId');
-          fs.writeFileSync(submissionsFile, JSON.stringify(merged, null, 2), 'utf8');
+          writeJson(submissionsFile, merged, { skipCloudSync: true });
           updated = true;
         }
         if (Array.isArray(pulled.staff) && pulled.staff.length > 0) {
           const local = readJson(staffFile, []);
           const merged = local.length === 0 ? pulled.staff : mergeById(local, pulled.staff, 'staffId');
-          fs.writeFileSync(staffFile, JSON.stringify(merged, null, 2), 'utf8');
+          writeJson(staffFile, merged, { skipCloudSync: true });
           updated = true;
         }
         if (Array.isArray(pulled.addresses) && pulled.addresses.length > 0) {
           const local = readJson(addressesFile, []);
           const merged = local.length === 0 ? pulled.addresses : mergeById(local, pulled.addresses, 'id');
-          fs.writeFileSync(addressesFile, JSON.stringify(merged, null, 2), 'utf8');
+          writeJson(addressesFile, merged, { skipCloudSync: true });
           updated = true;
         }
         if (updated) {
@@ -288,7 +293,17 @@ function mergeById(localList, remoteList, idKey) {
       if (key) {
         const k = String(key).trim().toLowerCase();
         const existing = map.get(k);
-        map.set(k, existing ? { ...existing, ...item } : item);
+        if (!existing) {
+          map.set(k, item);
+        } else {
+          const localTs = Date.parse(item.updatedAt || '') || 0;
+          const remoteTs = Date.parse(existing.updatedAt || '') || 0;
+          if (remoteTs > localTs && localTs > 0) {
+            map.set(k, { ...item, ...existing });
+          } else {
+            map.set(k, { ...existing, ...item });
+          }
+        }
       } else {
         map.set('TEMP_' + Math.random(), item);
       }
@@ -305,17 +320,17 @@ async function autoRestoreFromGoogleSheets() {
       if (pulled.students && pulled.students.length > 0) {
         const localSubs = readJson(submissionsFile, []);
         const merged = localSubs.length === 0 ? pulled.students : mergeById(localSubs, pulled.students, 'submissionId');
-        fs.writeFileSync(submissionsFile, JSON.stringify(merged, null, 2), 'utf8');
+        writeJson(submissionsFile, merged, { skipCloudSync: true });
       }
       if (pulled.staff && pulled.staff.length > 0) {
         const localStaff = readJson(staffFile, []);
         const merged = localStaff.length === 0 ? pulled.staff : mergeById(localStaff, pulled.staff, 'staffId');
-        fs.writeFileSync(staffFile, JSON.stringify(merged, null, 2), 'utf8');
+        writeJson(staffFile, merged, { skipCloudSync: true });
       }
       if (pulled.addresses && pulled.addresses.length > 0) {
         const localAddr = readJson(addressesFile, []);
         const merged = localAddr.length === 0 ? pulled.addresses : mergeById(localAddr, pulled.addresses, 'id');
-        fs.writeFileSync(addressesFile, JSON.stringify(merged, null, 2), 'utf8');
+        writeJson(addressesFile, merged, { skipCloudSync: true });
       }
       scheduleDatabaseToExcel(300);
       console.log(`[GoogleSheets] Live auto-restore successful: ${pulled.students?.length || 0} students, ${pulled.staff?.length || 0} staff, ${pulled.addresses?.length || 0} addresses.`);
@@ -533,8 +548,8 @@ app.get('/api/submission-lookup', async (req, res) => {
     try {
       const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: !found || isVercel });
       if (pulled.success && Array.isArray(pulled.students) && pulled.students.length > 0) {
-        submissions = mergeById(pulled.students, submissions, 'submissionId');
-        try { fs.writeFileSync(submissionsFile, JSON.stringify(submissions, null, 2), 'utf8'); } catch (e) {}
+        submissions = mergeById(submissions, pulled.students, 'submissionId');
+        writeJson(submissionsFile, submissions, { skipCloudSync: true });
         found = findMatch(submissions);
       }
     } catch (e) {
@@ -755,7 +770,7 @@ app.get('/api/staff', async (req, res) => {
     try {
       const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: forceRefresh });
       if (pulled.success && Array.isArray(pulled.staff) && pulled.staff.length > 0) {
-        staffList = mergeById(pulled.staff, staffList, 'staffId');
+        staffList = mergeById(staffList, pulled.staff, 'staffId');
         writeJson(staffFile, staffList, { skipCloudSync: true });
       }
     } catch (e) {
@@ -1592,9 +1607,9 @@ app.get('/api/admin/dashboard', requireAdmin, async (req, res) => {
     try {
       const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: req.query.refresh === 'true' });
       if (pulled.success) {
-        if (Array.isArray(pulled.students) && pulled.students.length > 0) students = mergeById(pulled.students, students, 'submissionId');
-        if (Array.isArray(pulled.staff) && pulled.staff.length > 0) staff = mergeById(pulled.staff, staff, 'staffId');
-        if (Array.isArray(pulled.addresses) && pulled.addresses.length > 0) addresses = mergeById(pulled.addresses, addresses, 'id');
+        if (Array.isArray(pulled.students) && pulled.students.length > 0) students = mergeById(students, pulled.students, 'submissionId');
+        if (Array.isArray(pulled.staff) && pulled.staff.length > 0) staff = mergeById(staff, pulled.staff, 'staffId');
+        if (Array.isArray(pulled.addresses) && pulled.addresses.length > 0) addresses = mergeById(addresses, pulled.addresses, 'id');
       }
     } catch (e) {}
   } else if (googleSheetsSync.isConfigured() && googleSheetsSync.shouldRefresh()) {
@@ -1765,7 +1780,7 @@ app.get('/api/submissions', async (req, res) => {
     try {
       const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: forceRefresh });
       if (pulled.success && Array.isArray(pulled.students) && pulled.students.length > 0) {
-        submissions = mergeById(pulled.students, submissions, 'submissionId');
+        submissions = mergeById(submissions, pulled.students, 'submissionId');
         writeJson(submissionsFile, submissions, { skipCloudSync: true });
       }
     } catch (e) {
@@ -1786,8 +1801,8 @@ app.get('/api/students', async (req, res) => {
     try {
       const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: blocking === 'true' || refresh === 'true' || isVercel });
       if (pulled.success && Array.isArray(pulled.students) && pulled.students.length > 0) {
-        submissions = mergeById(pulled.students, submissions, 'submissionId');
-        try { fs.writeFileSync(submissionsFile, JSON.stringify(submissions, null, 2), 'utf8'); } catch (e) {}
+        submissions = mergeById(submissions, pulled.students, 'submissionId');
+        writeJson(submissionsFile, submissions, { skipCloudSync: true });
       }
     } catch (e) {}
   }
@@ -1827,7 +1842,7 @@ app.put('/api/students/:id', requireAdmin, async (req, res) => {
     try {
       const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: true });
       if (pulled.success && Array.isArray(pulled.students)) {
-        submissions = mergeById(pulled.students, submissions, 'submissionId');
+        submissions = mergeById(submissions, pulled.students, 'submissionId');
         idx = submissions.findIndex(s => s.submissionId === id);
       }
     } catch (e) {}
@@ -1931,7 +1946,7 @@ app.get('/api/addresses', async (req, res) => {
       const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: forceRefresh });
       if (pulled.success && Array.isArray(pulled.addresses)) {
         if (pulled.addresses.length > 0) {
-          addresses = mergeById(pulled.addresses, addresses, 'id');
+          addresses = mergeById(addresses, pulled.addresses, 'id');
           writeJson(addressesFile, addresses, { skipCloudSync: true });
         }
         return res.json({ success: true, addresses, cloudSynced: true });
@@ -2336,16 +2351,16 @@ app.get('/api/excel/download', async (req, res) => {
         const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: true });
         if (pulled.success) {
           if (Array.isArray(pulled.students) && pulled.students.length > 0) {
-            submissions = mergeById(pulled.students, submissions, 'submissionId');
-            try { fs.writeFileSync(submissionsFile, JSON.stringify(submissions, null, 2), 'utf8'); } catch (e) {}
+            submissions = mergeById(submissions, pulled.students, 'submissionId');
+            writeJson(submissionsFile, submissions, { skipCloudSync: true });
           }
           if (Array.isArray(pulled.staff) && pulled.staff.length > 0) {
-            staff = mergeById(pulled.staff, staff, 'staffId');
-            try { fs.writeFileSync(staffFile, JSON.stringify(staff, null, 2), 'utf8'); } catch (e) {}
+            staff = mergeById(staff, pulled.staff, 'staffId');
+            writeJson(staffFile, staff, { skipCloudSync: true });
           }
           if (Array.isArray(pulled.addresses) && pulled.addresses.length > 0) {
-            addresses = mergeById(pulled.addresses, addresses, 'id');
-            try { fs.writeFileSync(addressesFile, JSON.stringify(addresses, null, 2), 'utf8'); } catch (e) {}
+            addresses = mergeById(addresses, pulled.addresses, 'id');
+            writeJson(addressesFile, addresses, { skipCloudSync: true });
           }
         }
       } catch (e) {
@@ -2378,13 +2393,13 @@ app.get('/api/excel/status', async (req, res) => {
         const pulled = await googleSheetsSync.pullFromGoogleSheets({ force: isVercel || req.query.refresh === 'true' });
         if (pulled.success) {
           if (Array.isArray(pulled.students) && pulled.students.length > 0) {
-            submissions = mergeById(pulled.students, submissions, 'submissionId');
+            submissions = mergeById(submissions, pulled.students, 'submissionId');
           }
           if (Array.isArray(pulled.staff) && pulled.staff.length > 0) {
-            staff = mergeById(pulled.staff, staff, 'staffId');
+            staff = mergeById(staff, pulled.staff, 'staffId');
           }
           if (Array.isArray(pulled.addresses) && pulled.addresses.length > 0) {
-            addresses = mergeById(pulled.addresses, addresses, 'id');
+            addresses = mergeById(addresses, pulled.addresses, 'id');
           }
         }
       } catch (e) {}
