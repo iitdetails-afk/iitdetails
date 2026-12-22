@@ -1519,28 +1519,13 @@
       if (res.ok) {
         const data = await res.json();
         if (data.addresses && Array.isArray(data.addresses)) {
-          // Non-destructive merge: keep all records from server/cloud AND any unsynced local records
-          const serverIds = new Set(data.addresses.map(a => (a && a.id ? String(a.id).toUpperCase() : '')).filter(Boolean));
-          const localOnly = (historyRecords || []).filter(r => r && r.id && !serverIds.has(String(r.id).toUpperCase()));
-          const combined = [...data.addresses, ...localOnly];
-
-          // Push any local-only records up to server so all devices get them permanently
-          localOnly.forEach(rec => {
-            fetch('/api/addresses', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(rec)
-            }).catch(() => {});
-          });
-
-          if (combined.length > 0) {
-            historyRecords = deduplicateRecords(combined);
-            saveHistoryToStorage();
-            renderHistoryTable();
-            updateMetrics();
-            updateCloudBadge(data.cloudSynced ? 'synced' : 'local', data.cloudSynced ? '☁️ Cloud Synced (All Devices)' : '💾 Server Synced');
-            return;
-          }
+          // Trust authoritative server/cloud database so deletions on other devices stay deleted
+          historyRecords = deduplicateRecords(data.addresses);
+          saveHistoryToStorage();
+          renderHistoryTable();
+          updateMetrics();
+          updateCloudBadge(data.cloudSynced ? 'synced' : 'local', data.cloudSynced ? '☁️ Cloud Synced (All Devices)' : '💾 Server Synced');
+          return;
         }
       }
     } catch (err) {

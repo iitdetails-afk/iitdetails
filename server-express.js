@@ -23,6 +23,7 @@ const notificationsFile = path.join(dataDir, 'notifications.json');
 const addressesFile = path.join(dataDir, 'addresses.json');
 const historyFile = path.join(dataDir, 'submission_history.json');
 const syncStateFile = path.join(dataDir, 'sync_state.json');
+const deletedIdsFile = path.join(dataDir, 'deleted_ids.json');
 const excelDatabaseFile = path.join(dataDir, 'database.xlsx');
 const excelDatabasePublicFile = path.join(__dirname, 'database.xlsx');
 const googleSheetsConfigFile = path.join(dataDir, 'google_sheets_config.json');
@@ -250,19 +251,22 @@ function triggerBackgroundPull() {
         let updated = false;
         if (Array.isArray(pulled.students) && pulled.students.length > 0) {
           const local = readJson(submissionsFile, []);
-          const merged = local.length === 0 ? pulled.students : mergeById(local, pulled.students, 'submissionId');
+          const cleanRemote = filterNotDeleted('students', pulled.students, 'submissionId');
+          const merged = local.length === 0 ? cleanRemote : mergeById(local, cleanRemote, 'submissionId');
           writeJson(submissionsFile, merged, { skipCloudSync: true });
           updated = true;
         }
         if (Array.isArray(pulled.staff) && pulled.staff.length > 0) {
           const local = readJson(staffFile, []);
-          const merged = local.length === 0 ? pulled.staff : mergeById(local, pulled.staff, 'staffId');
+          const cleanRemote = filterNotDeleted('staff', pulled.staff, 'staffId');
+          const merged = local.length === 0 ? cleanRemote : mergeById(local, cleanRemote, 'staffId');
           writeJson(staffFile, merged, { skipCloudSync: true });
           updated = true;
         }
         if (Array.isArray(pulled.addresses) && pulled.addresses.length > 0) {
           const local = readJson(addressesFile, []);
-          const merged = local.length === 0 ? pulled.addresses : mergeById(local, pulled.addresses, 'id');
+          const cleanRemote = filterNotDeleted('addresses', pulled.addresses, 'id');
+          const merged = local.length === 0 ? cleanRemote : mergeById(local, cleanRemote, 'id');
           writeJson(addressesFile, merged, { skipCloudSync: true });
           updated = true;
         }
@@ -279,12 +283,62 @@ function triggerBackgroundPull() {
   });
 }
 
+function getDeletedTypeForKey(idKey) {
+  if (idKey === 'submissionId') return 'students';
+  if (idKey === 'staffId') return 'staff';
+  return 'addresses';
+}
+
+function getDeletedSet(type) {
+  const data = readJson(deletedIdsFile, { students: [], staff: [], addresses: [] });
+  return new Set((data[type] || []).map(x => String(x).trim().toLowerCase()));
+}
+
+function recordDeletedId(type, id) {
+  if (!id) return;
+  const data = readJson(deletedIdsFile, { students: [], staff: [], addresses: [] });
+  const list = Array.isArray(data[type]) ? data[type] : [];
+  const norm = String(id).trim();
+  if (!list.some(x => String(x).trim().toLowerCase() === norm.toLowerCase())) {
+    list.push(norm);
+    if (list.length > 500) list.splice(0, list.length - 500);
+    data[type] = list;
+    writeJson(deletedIdsFile, data, { skipCloudSync: true });
+  }
+}
+
+function clearDeletedId(type, id) {
+  if (!id) return;
+  const data = readJson(deletedIdsFile, { students: [], staff: [], addresses: [] });
+  const list = Array.isArray(data[type]) ? data[type] : [];
+  const norm = String(id).trim().toLowerCase();
+  const next = list.filter(x => String(x).trim().toLowerCase() !== norm);
+  if (next.length !== list.length) {
+    data[type] = next;
+    writeJson(deletedIdsFile, data, { skipCloudSync: true });
+  }
+}
+
+function filterNotDeleted(type, list, idKey) {
+  if (!Array.isArray(list)) return [];
+  const deleted = getDeletedSet(type);
+  if (deleted.size === 0) return list;
+  return list.filter(item => {
+    const key = item && item[idKey];
+    return !key || !deleted.has(String(key).trim().toLowerCase());
+  });
+}
+
 function mergeById(localList, remoteList, idKey) {
+  const deleted = getDeletedSet(getDeletedTypeForKey(idKey));
   const map = new Map();
   if (Array.isArray(remoteList)) {
     remoteList.forEach(item => {
       const key = item[idKey];
-      if (key) map.set(String(key).trim().toLowerCase(), item);
+      if (key) {
+        const k = String(key).trim().toLowerCase();
+        if (!deleted.has(k)) map.set(k, item);
+      }
     });
   }
   if (Array.isArray(localList)) {
@@ -319,17 +373,20 @@ async function autoRestoreFromGoogleSheets() {
     if (pulled.success) {
       if (pulled.students && pulled.students.length > 0) {
         const localSubs = readJson(submissionsFile, []);
-        const merged = localSubs.length === 0 ? pulled.students : mergeById(localSubs, pulled.students, 'submissionId');
+        const cleanRemote = filterNotDeleted('students', pulled.students, 'submissionId');
+        const merged = localSubs.length === 0 ? cleanRemote : mergeById(localSubs, cleanRemote, 'submissionId');
         writeJson(submissionsFile, merged, { skipCloudSync: true });
       }
       if (pulled.staff && pulled.staff.length > 0) {
         const localStaff = readJson(staffFile, []);
-        const merged = localStaff.length === 0 ? pulled.staff : mergeById(localStaff, pulled.staff, 'staffId');
+        const cleanRemote = filterNotDeleted('staff', pulled.staff, 'staffId');
+        const merged = localStaff.length === 0 ? cleanRemote : mergeById(localStaff, cleanRemote, 'staffId');
         writeJson(staffFile, merged, { skipCloudSync: true });
       }
       if (pulled.addresses && pulled.addresses.length > 0) {
         const localAddr = readJson(addressesFile, []);
-        const merged = localAddr.length === 0 ? pulled.addresses : mergeById(localAddr, pulled.addresses, 'id');
+        const cleanRemote = filterNotDeleted('addresses', pulled.addresses, 'id');
+        const merged = localAddr.length === 0 ? cleanRemote : mergeById(localAddr, cleanRemote, 'id');
         writeJson(addressesFile, merged, { skipCloudSync: true });
       }
       scheduleDatabaseToExcel(300);
@@ -352,6 +409,7 @@ function ensureDataFiles() {
   if (!fs.existsSync(addressesFile)) fs.writeFileSync(addressesFile, '[]', 'utf8');
   if (!fs.existsSync(historyFile)) fs.writeFileSync(historyFile, '[]', 'utf8');
   if (!fs.existsSync(syncStateFile)) fs.writeFileSync(syncStateFile, JSON.stringify({ status: 'Synced', lastSyncAt: null, lastError: null }, null, 2), 'utf8');
+  if (!fs.existsSync(deletedIdsFile)) fs.writeFileSync(deletedIdsFile, JSON.stringify({ students: [], staff: [], addresses: [] }, null, 2), 'utf8');
 
   // Check if permanent Excel database exists to restore empty files
   const excelTarget = fs.existsSync(excelDatabaseFile) ? excelDatabaseFile : (fs.existsSync(excelDatabasePublicFile) ? excelDatabasePublicFile : null);
@@ -627,6 +685,7 @@ app.post('/api/submit', async (req, res) => {
   }
 
   // 1. Permanently save to submissions.json (instant write in < 1ms)
+  clearDeletedId('students', savedRecord.submissionId);
   writeJson(submissionsFile, submissions, { skipCloudSync: true });
   broadcastDataChange('student', actionTaken, savedRecord.submissionId);
 
@@ -702,6 +761,7 @@ app.post('/api/delete', requireAdmin, async (req, res) => {
     return res.status(404).json({ success: false, error: 'Student record not found.' });
   }
   const filtered = submissions.filter(s => s.submissionId !== submissionId);
+  recordDeletedId('students', submissionId);
   writeJson(submissionsFile, filtered, { skipCloudSync: true });
   scheduleDatabaseToExcel(100);
   broadcastDataChange('student', 'deleted', submissionId);
@@ -717,23 +777,10 @@ app.post('/api/delete', requireAdmin, async (req, res) => {
 
   if (googleSheetsSync.isConfigured()) {
     try {
-      if (isVercel) {
-        const dRes = await googleSheetsSync.deleteStudent(submissionId);
-        const ok = !!(dRes && dRes.success);
-        updateHistorySyncStatus(histEntry?.id, ok ? 'Synced' : 'Failed');
-        updateSyncState({ status: ok ? 'Synced' : 'Failed', lastSyncAt: ok ? new Date().toISOString() : getSyncState().lastSyncAt, lastError: ok ? null : (dRes?.error || 'Delete sync failed') });
-      } else {
-        googleSheetsSync.deleteStudent(submissionId)
-          .then(dRes => {
-            const ok = !!(dRes && dRes.success);
-            updateHistorySyncStatus(histEntry?.id, ok ? 'Synced' : 'Failed');
-            updateSyncState({ status: ok ? 'Synced' : 'Failed', lastSyncAt: ok ? new Date().toISOString() : getSyncState().lastSyncAt, lastError: ok ? null : (dRes?.error || 'Delete sync failed') });
-          })
-          .catch(err => {
-            updateHistorySyncStatus(histEntry?.id, 'Failed');
-            updateSyncState({ status: 'Failed', lastError: err.message });
-          });
-      }
+      const dRes = await googleSheetsSync.deleteStudent(submissionId);
+      const ok = !!(dRes && dRes.success);
+      updateHistorySyncStatus(histEntry?.id, ok ? 'Synced' : 'Failed');
+      updateSyncState({ status: ok ? 'Synced' : 'Failed', lastSyncAt: ok ? new Date().toISOString() : getSyncState().lastSyncAt, lastError: ok ? null : (dRes?.error || 'Delete sync failed') });
     } catch (e) {
       updateHistorySyncStatus(histEntry?.id, 'Failed');
       updateSyncState({ status: 'Failed', lastError: e.message });
@@ -1021,6 +1068,7 @@ app.post('/api/staff/delete', requireAdmin, async (req, res) => {
   const target = staffList.find(s => s.staffId === staffId);
   if (!target) return res.status(404).json({ success: false, error: 'Staff member not found.' });
   const filtered = staffList.filter(s => s.staffId !== staffId);
+  recordDeletedId('staff', staffId);
   writeJson(staffFile, filtered, { skipCloudSync: true });
   scheduleDatabaseToExcel(100);
   broadcastDataChange('staff', 'deleted', staffId);
@@ -1096,6 +1144,7 @@ app.delete('/api/staff/:id', requireAdmin, async (req, res) => {
   const target = staffList.find(s => s.staffId === staffId);
   if (!target) return res.status(404).json({ success: false, error: 'Staff member not found.' });
   const filtered = staffList.filter(s => s.staffId !== staffId);
+  recordDeletedId('staff', staffId);
   writeJson(staffFile, filtered, { skipCloudSync: true });
   scheduleDatabaseToExcel(100);
   broadcastDataChange('staff', 'deleted', staffId);
@@ -1886,6 +1935,7 @@ app.delete('/api/students/:id', requireAdmin, async (req, res) => {
   if (filtered.length === submissions.length) {
     return res.status(404).json({ success: false, error: 'Student record not found.' });
   }
+  recordDeletedId('students', id);
   writeJson(submissionsFile, filtered, { skipCloudSync: true });
   scheduleDatabaseToExcel(100);
   broadcastDataChange('student', 'deleted', id);
@@ -2310,6 +2360,7 @@ app.delete('/api/addresses/:id', requireAdmin, async (req, res) => {
     return res.status(404).json({ success: false, error: 'Address record not found.' });
   }
 
+  recordDeletedId('addresses', id);
   writeJson(addressesFile, addresses, { skipCloudSync: true });
   scheduleDatabaseToExcel(100);
   broadcastDataChange('address', 'deleted', id);

@@ -2118,25 +2118,12 @@
   }
 
   async function loadSubmissions() {
-    let localData = [];
-    try { localData = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); } catch { localData = []; }
     try {
       const r = await fetch('/api/submissions?blocking=true');
       if (r.ok) {
         const d = await r.json();
         if (Array.isArray(d)) {
-          if (d.length > 0) {
-            // Non-destructive merge with any localStorage records not yet on server
-            const serverIds = new Set(d.map(s => s && s.submissionId).filter(Boolean));
-            const localOnly = localData.filter(s => s && s.submissionId && !serverIds.has(s.submissionId));
-            const merged = [...d, ...localOnly];
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
-            return merged;
-          } else if (localData.length > 0) {
-            console.log('Server is empty, restoring submissions from localStorage...');
-            await restoreDataToServer('submissions', localData);
-            return localData;
-          }
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(d)); } catch {}
           return d;
         }
       }
@@ -2161,12 +2148,10 @@
         yearDept: row['Department / Year'] || '',
         submittedAt: row['Submission Date & Time'] || ''
       })).filter(s => s.submissionId || s.name);
-      if (mapped.length > 0) {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(mapped));
-        return mapped;
-      }
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(mapped)); } catch {}
+      return mapped;
     }
-    return localData;
+    try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); } catch { return []; }
   }
 
   let allAddresses = [];
@@ -2435,6 +2420,10 @@
           allSubmissions = dash.students || [];
           allStaff = dash.staff || [];
           allAddresses = dash.addresses || [];
+          try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(allSubmissions));
+            localStorage.setItem(STAFF_STORAGE_KEY, JSON.stringify(allStaff));
+          } catch {}
           historyTotalCount = dash.counts?.history || 0;
           populateSubDeptFilter();
           populateStaffDeptFilter();
@@ -2834,32 +2823,19 @@
   let taskAttachmentName = '';
 
   async function loadStaff() {
-    let localData = [];
-    try { localData = JSON.parse(localStorage.getItem(STAFF_STORAGE_KEY) || '[]'); } catch { localData = []; }
     try {
       const r = await fetch('/api/staff?blocking=true');
       if (r.ok) {
         const d = await r.json();
         if (Array.isArray(d)) {
-          if (d.length > 0) {
-            // Non-destructive merge with any localStorage records not yet on server
-            const serverIds = new Set(d.map(s => s && s.staffId).filter(Boolean));
-            const localOnly = localData.filter(s => s && s.staffId && !serverIds.has(s.staffId));
-            const merged = [...d, ...localOnly];
-            localStorage.setItem(STAFF_STORAGE_KEY, JSON.stringify(merged));
-            return merged;
-          } else if (localData.length > 0) {
-            console.log('Server is empty, restoring staff list from localStorage...');
-            await restoreDataToServer('staff', localData);
-            return localData;
-          }
+          try { localStorage.setItem(STAFF_STORAGE_KEY, JSON.stringify(d)); } catch {}
           return d;
         }
       }
     } catch(e) {}
     // Direct browser Google Sheets fallback if server API failed
     const direct = await pullGoogleSheetsDirectAdmin();
-    if (direct && direct.success && Array.isArray(direct.staff) && direct.staff.length > 0) {
+    if (direct && direct.success && Array.isArray(direct.staff)) {
       const mapped = direct.staff.map(row => ({
         staffId: row['Staff ID'] || row['staffId'] || '',
         name: row['Full Name'] || row['Name'] || '',
@@ -2871,12 +2847,10 @@
         createdAt: row['Date of Registration'] || '',
         updatedAt: row['Last Updated'] || ''
       })).filter(s => s.staffId || s.name);
-      if (mapped.length > 0) {
-        localStorage.setItem(STAFF_STORAGE_KEY, JSON.stringify(mapped));
-        return mapped;
-      }
+      try { localStorage.setItem(STAFF_STORAGE_KEY, JSON.stringify(mapped)); } catch {}
+      return mapped;
     }
-    return localData;
+    try { return JSON.parse(localStorage.getItem(STAFF_STORAGE_KEY) || '[]'); } catch { return []; }
   }
 
   function renderStaffList(data) {
@@ -3928,6 +3902,10 @@
           allSubmissions = dash.students || [];
           allStaff = dash.staff || [];
           allAddresses = dash.addresses || [];
+          try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(allSubmissions));
+            localStorage.setItem(STAFF_STORAGE_KEY, JSON.stringify(allStaff));
+          } catch {}
           historyTotalCount = dash.counts?.history || 0;
           populateSubDeptFilter();
           populateStaffDeptFilter();
